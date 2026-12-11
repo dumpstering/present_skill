@@ -366,8 +366,9 @@
   article hr { border: 0; border-top: var(--hr); margin: 32px 0; }
   article code { font-family: var(--mono); font-size: 0.86em; background: var(--code-bg); color: var(--code-ink); padding: 1px 5px; border-radius: var(--radius); }
   article pre, .opt pre { position: relative; background: var(--code-bg); color: var(--code-ink); padding: 14px 16px; border-radius: var(--pre-radius);
-    border-left: var(--edge-w) solid var(--edge); overflow-x: auto; font-family: var(--mono); font-size: 13.5px; font-weight: 400; line-height: 1.5; }
-  article pre code { background: none; padding: 0; font-size: inherit; }
+    border-left: var(--edge-w) solid var(--edge); overflow-x: auto; font-family: var(--mono); font-size: 13.5px; font-weight: 400; line-height: 1.5;
+    white-space: pre-wrap; overflow-wrap: anywhere; }
+  article pre code { background: none; padding: 0; font-size: inherit; white-space: inherit; }
   article pre .copy { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .15s; background: var(--panel); }
   article pre:hover .copy, article pre .copy:focus-visible { opacity: 1; }
   article table { display: block; overflow-x: auto; border-collapse: collapse; margin: 18px 0; font-size: 0.86em; }

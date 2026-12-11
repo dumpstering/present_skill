@@ -33,6 +33,7 @@ const HOSTILE = `Bottom line with a [good link](https://example.com) and a [bad 
 
 \`\`\`python
 print("hi")
+# a long line of prose pasted into a code block must wrap a long line of prose pasted into a code block must wrap a long line of prose pasted into a code block must wrap a long line of prose pasted into a code block must wrap a long line of prose pasted into a code block must wrap a long line of prose pasted into a code block must wrap
 \`\`\`
 
 ## Three
@@ -155,6 +156,8 @@ for (const [name, engine] of Object.entries(engines)) {
     await page.keyboard.press("v");
     const backToDeck = await inDeck();
     await page.keyboard.press("d");
+    // A long line in a code block wraps inside the page instead of scrolling sideways (doc view).
+    const noSideScroll = await page.evaluate(() => [...document.querySelectorAll("#article pre")].every((p) => p.scrollWidth <= p.clientWidth + 1));
     check("slides: designed by default, keys, cover, text-slide agenda, progress",
       autoDeck && bubbles === 3 && second === "2 / 4" && lastSlide === "4 / 4" && docView && textSlides && agenda === 3 && backToDeck,
       JSON.stringify({ autoDeck, bubbles, second, lastSlide, docView, textSlides, agenda, backToDeck }));
@@ -168,6 +171,7 @@ for (const [name, engine] of Object.entries(engines)) {
       cards: document.querySelectorAll("#article .card").length,
       quote: document.querySelectorAll("#article blockquote.quote").length,
     }));
+    check("code blocks wrap, no horizontal scroll", noSideScroll);
     check("designed layouts: stats, steps, cards, callout", layouts.stats === 2 && layouts.steps === 3 && layouts.cards === 2 && layouts.quote === 1, JSON.stringify(layouts));
 
     await page.locator("#article pre .copy").first().click({ force: true }).catch(() => {});
