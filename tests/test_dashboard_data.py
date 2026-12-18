@@ -99,5 +99,84 @@ class CacheFileTest(unittest.TestCase):
         self.assertEqual(set(dd.prune(cache, NOW)), {"new"})
 
 
+class SummarizerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {"PRESENT_SUMMARIZER": str(HERE / "fake_summarizer.py")}
+        self.saved = {k: os.environ.get(k) for k in ("PRESENT_SUMMARIZER", "FAKE_SUMMARIZER_FAIL",
+                                                      "FAKE_SUMMARIZER_DROP", "FAKE_SUMMARIZER_EXTRA")}
+        os.environ.update(self.env)
+        dd.DASH = Path(self.tmp.name)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def test_summarize_fills_cache_and_reports_progress(self):
+        stale, cache, calls = [sess("s1", NOW - 900), sess("s2", NOW - 800)], {}, []
+        errors = dd.summarize(stale, cache, NOW, lambda done, total: calls.append((done, total)))
+        self.assertEqual(errors, [])
+        for s in stale:
+            self.assertEqual(cache[s["id"]]["summary"], f"Summary of {s['id']}")
+            self.assertEqual(cache[s["id"]]["summarized_through"], s["ended"])
+            self.assertEqual(cache[s["id"]]["summarized_at"], NOW)
+        self.assertEqual(calls[-1], (1, 1))
+
+    def test_unknown_and_missing_ids_are_safe(self):
+        os.environ["FAKE_SUMMARIZER_EXTRA"] = "zzz"
+        os.environ["FAKE_SUMMARIZER_DROP"] = "s2"
+        old = record("s2", NOW - 5000, NOW - 4000)
+        cache = {"s2": dict(old)}
+        dd.summarize([sess("s1", NOW - 900), sess("s2", NOW - 800)], cache, NOW, lambda d, t: None)
+        self.assertNotIn("zzz", cache)
+        self.assertEqual(cache["s2"], old)
+        self.assertIn("s1", cache)
+
+    def test_failed_batch_keeps_old_records_and_reports(self):
+        os.environ["FAKE_SUMMARIZER_FAIL"] = "1"
+        cache = {"s1": record("s1", NOW - 5000, NOW - 4000)}
+        before = json.dumps(cache, sort_keys=True)
+        errors = dd.summarize([sess("s1", NOW - 900)], cache, NOW, lambda d, t: None)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(json.dumps(cache, sort_keys=True), before)
+
+    def test_missing_claude_reports_cause(self):
+        os.environ["PRESENT_SUMMARIZER"] = "/nonexistent/claude"
+        with self.assertRaises(dd.SummarizerError) as ctx:
+            dd.run_summarizer(dd.SESSION_SCHEMA, dd.SESSION_PROMPT, "x")
+        self.assertIn("not found", str(ctx.exception))
+
+    def test_cmd_has_required_flags(self):
+        os.environ.pop("PRESENT_SUMMARIZER")
+        cmd = dd.summarizer_cmd(dd.SESSION_SCHEMA, dd.SESSION_PROMPT)
+        self.assertEqual(cmd[0], "claude")
+        for flag in ("-p", "--no-session-persistence", "--strict-mcp-config", "--json-schema"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
+        self.assertEqual(cmd[-1].splitlines()[0], dd.threads.SUMMARIZER_MARKER)
+
+    def test_success_logs_cost(self):
+        dd.run_summarizer(dd.SESSION_SCHEMA, dd.SESSION_PROMPT, "## claude s1: x")
+        line = json.loads((dd.DASH / "helper.log").read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(line["kind"], "summarizer")
+        self.assertEqual(line["cost_usd"], 0.001)
+
+    def test_threads_fingerprint_changes_with_git(self):
+        records = [record("s1", 100, 200)]
+        self.assertNotEqual(dd.threads_fingerprint(records, {"/a": {"uncommitted": 0}}),
+                            dd.threads_fingerprint(records, {"/a": {"uncommitted": 3}}))
+
+    def test_rebuild_threads_writes_file(self):
+        out = dd.rebuild_threads("1d", [record("s1", 100, 200)], {}, NOW)
+        self.assertEqual(out["threads"][0]["title"], "Fake thread")
+        self.assertEqual(dd.load_threads("1d")["fingerprint"], dd.threads_fingerprint([record("s1", 100, 200)], {}))
+
+
 if __name__ == "__main__":
     unittest.main()
