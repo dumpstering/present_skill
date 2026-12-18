@@ -5,6 +5,13 @@ All notable changes to this plugin are listed here. Releases follow
 by [release-please](https://github.com/googleapis/release-please) from
 [Conventional Commits](https://www.conventionalcommits.org).
 
+## [1.3.0](https://github.com/dumpstering/present_skill/compare/v1.2.0...v1.3.0) (2026-12-18)
+
+
+### Features
+
+* session dashboard with a timeframe dropdown ([#17](https://github.com/dumpstering/present_skill/issues/17)) ([d5a240d](https://github.com/dumpstering/present_skill/commit/d5a240dffd3815da72c654876f3f9b7b7800ef88))
+
 ## [1.2.0](https://github.com/dumpstering/present_skill/compare/v1.1.0...v1.2.0) (2026-12-18)
 
 
