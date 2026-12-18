@@ -6,6 +6,7 @@ the JSON `claude -p --output-format json` would, with predictable content.
   FAKE_SUMMARIZER_DROP=<id>   leave that session out of the answer
   FAKE_SUMMARIZER_EXTRA=<id>  add a session that was not asked about
   FAKE_SUMMARIZER_DELAY=<s>   sleep first
+  FAKE_SUMMARIZER_ERROR_RESULT=<text> [FAKE_SUMMARIZER_EXIT=<code>]  print an is_error result
 """
 import json
 import os
@@ -17,6 +18,10 @@ time.sleep(float(os.environ.get("FAKE_SUMMARIZER_DELAY") or 0))
 if os.environ.get("FAKE_SUMMARIZER_FAIL") == "1":
     print("fake failure", file=sys.stderr)
     sys.exit(1)
+if os.environ.get("FAKE_SUMMARIZER_ERROR_RESULT"):  # what the real CLI prints when, say, not logged in
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                      "result": os.environ["FAKE_SUMMARIZER_ERROR_RESULT"]}))
+    sys.exit(int(os.environ.get("FAKE_SUMMARIZER_EXIT") or 0))
 stdin = sys.stdin.read()
 ids = re.findall(r"(?m)^## \S+ (\S+):", stdin) or re.findall(r'"session": "([^"]+)"', stdin)
 if "THREADS" in sys.argv[-1]:

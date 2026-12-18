@@ -43,6 +43,10 @@ class Helper:
         self.last_request = time.time()
         self.job = {"running": False, "window": None, "done": 0, "total": 0, "error": None, "finished_at": None}
         self.git_cache = {}
+        # When a session or a window's threads last failed to summarize: automatic refreshes leave them alone
+        # for dd.AUTO_RETRY_SECONDS, so reloads and dropdown changes don't pay for the same failure again.
+        self.failed = {}
+        self.threads_failed = {}
 
     def git_for(self, cwds, use_gh=False):
         now, out = time.time(), {}
@@ -86,15 +90,22 @@ class Helper:
                 return {"started": False, "reason": "running", "job": dict(self.job)}
             snap = self.snapshot(window)
             stale = [s for s in snap["sessions"] if s["id"] in set(snap["board"]["stale"])]
-            if not stale and not snap["threads_stale"]:
+            threads_due = snap["threads_stale"]
+            if not stale and not threads_due:
                 return {"started": False, "reason": "up_to_date", "job": dict(self.job)}
-            if auto and len(stale) > dd.AUTO_CAP:
-                return {"started": False, "reason": "over_cap", "job": dict(self.job)}
+            if auto:
+                now = time.time()
+                stale = [s for s in stale if now - self.failed.get(s["id"], 0) > dd.AUTO_RETRY_SECONDS]
+                threads_due = threads_due and now - self.threads_failed.get(window, 0) > dd.AUTO_RETRY_SECONDS
+                if not stale and not threads_due:
+                    return {"started": False, "reason": "recently_failed", "job": dict(self.job)}
+                if len(stale) > dd.AUTO_CAP:
+                    return {"started": False, "reason": "over_cap", "job": dict(self.job)}
             self.job = {"running": True, "window": window, "done": 0, "total": 0, "error": None, "finished_at": None}
-            threading.Thread(target=self.run_job, args=(window, stale), daemon=True).start()
+            threading.Thread(target=self.run_job, args=(window, stale, threads_due), daemon=True).start()
             return {"started": True, "reason": None, "job": dict(self.job)}
 
-    def run_job(self, window, stale):
+    def run_job(self, window, stale, threads_due=True):
         errors = []
         try:
             if stale:
@@ -107,20 +118,29 @@ class Helper:
 
                 errors += dd.summarize(stale, cache, time.time(), on_batch)
                 dd.save_cache(dd.CACHE_FILE, dd.prune(cache, time.time()))
+                for s in stale:
+                    if cache.get(s["id"], {}).get("summarized_through", 0) >= s["ended"]:
+                        self.failed.pop(s["id"], None)
+                    else:  # the batch failed, or the summarizer left this session out
+                        self.failed[s["id"]] = time.time()
             snap = self.snapshot(window)
-            if snap["threads_stale"]:
+            # Sessions just summarized change the fingerprint, so threads follow them even if they weren't due.
+            if snap["threads_stale"] and (threads_due or stale):
                 try:
                     # Content gets open PRs too; the fingerprint stays on plain git so polls can match it.
                     dd.rebuild_threads(window, snap["records"], self.git_for(snap["cwds"], use_gh=True), snap["now"],
                                        fingerprint=dd.threads_fingerprint(snap["records"], snap["git"]))
+                    self.threads_failed.pop(window, None)
                 except dd.SummarizerError as exc:
+                    self.threads_failed[window] = time.time()
                     errors.append(str(exc))
                     dd.log_line(kind="error", error=str(exc))
         except Exception as exc:  # a crash here must still end the job, or the page waits forever
             errors.append(f"refresh crashed: {exc!r}")
             dd.log_line(kind="error", error=repr(exc))
         with self.lock:
-            self.job.update(running=False, error="; ".join(errors)[:400] or None, finished_at=int(time.time()))
+            unique = list(dict.fromkeys(errors))
+            self.job.update(running=False, error="; ".join(unique)[:400] or None, finished_at=int(time.time()))
 
 
 def make_handler(helper):
@@ -143,7 +163,9 @@ def make_handler(helper):
             url = urlsplit(self.path)
             query = parse_qs(url.query)
             token = (query.get("t") or [""])[0]
-            if self.headers.get("Host") != f"127.0.0.1:{helper.port}" or not hmac.compare_digest(token, helper.token):
+            # Bytes, not str: compare_digest raises on non-ASCII str, which would drop the connection, not 403.
+            if (self.headers.get("Host") != f"127.0.0.1:{helper.port}"
+                    or not hmac.compare_digest(token.encode(), helper.token.encode())):
                 self.send(403)
                 return None
             helper.last_request = time.time()

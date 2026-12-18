@@ -120,6 +120,11 @@ class HelperTest(HelperCase):
         self.assertEqual(self.call("/ping", token=False)[0], 400)
         self.assertEqual(self.call("/ping?n=abc123", token=False, host="evil.example")[0], 403)
 
+    def test_rejects_non_ascii_token_and_bad_post(self):
+        self.assertEqual(self.call("/state?w=1d", token="%C3%A9")[0], 403)
+        self.assertEqual(self.call("/refresh?w=1d&auto=0", method="POST", token="wrong")[0], 403)
+        self.assertFalse(self.call("/state?w=1d")[1]["job"]["running"])
+
     def test_rejects_unknown_window(self):
         self.assertEqual(self.call("/state?w=5y")[0], 400)
 
@@ -180,6 +185,19 @@ class GitRepoHelperTest(HelperCase):
         state = self.wait_job()
         self.assertFalse(state["threads_stale"])
         self.assertEqual(self.call("/refresh?w=1d&auto=1", method="POST")[1]["reason"], "up_to_date")
+
+
+class DroppedSessionHelperTest(HelperCase):
+    extra_env = {"FAKE_SUMMARIZER_DROP": "real0000"}
+
+    def test_auto_refresh_does_not_repay_a_session_that_just_failed(self):
+        self.call("/refresh?w=1d&auto=0", method="POST")
+        state = self.wait_job()
+        self.assertEqual(state["stale_sessions"], 1)  # the dropped one stays stale, as the spec says
+        status, body = self.call("/refresh?w=1d&auto=1", method="POST")
+        self.assertFalse(body["started"])
+        self.assertEqual(body["reason"], "recently_failed")
+        self.assertTrue(self.call("/refresh?w=1d&auto=0", method="POST")[1]["started"])  # manual still works
 
 
 class BusyHelperTest(HelperCase):

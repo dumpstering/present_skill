@@ -104,7 +104,8 @@ class SummarizerTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = {"PRESENT_SUMMARIZER": str(HERE / "fake_summarizer.py")}
         self.saved = {k: os.environ.get(k) for k in ("PRESENT_SUMMARIZER", "FAKE_SUMMARIZER_FAIL",
-                                                      "FAKE_SUMMARIZER_DROP", "FAKE_SUMMARIZER_EXTRA")}
+                                                      "FAKE_SUMMARIZER_DROP", "FAKE_SUMMARIZER_EXTRA",
+                                                      "FAKE_SUMMARIZER_ERROR_RESULT", "FAKE_SUMMARIZER_EXIT")}
         os.environ.update(self.env)
         dd.DASH = Path(self.tmp.name)
 
@@ -149,6 +150,28 @@ class SummarizerTest(unittest.TestCase):
         with self.assertRaises(dd.SummarizerError) as ctx:
             dd.run_summarizer(dd.SESSION_SCHEMA, dd.SESSION_PROMPT, "x")
         self.assertIn("not found", str(ctx.exception))
+
+    def test_error_result_is_named_on_nonzero_exit(self):
+        os.environ["FAKE_SUMMARIZER_ERROR_RESULT"] = "Not logged in · Please run /login"
+        os.environ["FAKE_SUMMARIZER_EXIT"] = "1"
+        with self.assertRaises(dd.SummarizerError) as ctx:
+            dd.run_summarizer(dd.SESSION_SCHEMA, dd.SESSION_PROMPT, "x")
+        self.assertIn("Not logged in", str(ctx.exception))
+
+    def test_error_result_is_named_on_zero_exit(self):
+        os.environ["FAKE_SUMMARIZER_ERROR_RESULT"] = "Credit balance is too low"
+        with self.assertRaises(dd.SummarizerError) as ctx:
+            dd.run_summarizer(dd.SESSION_SCHEMA, dd.SESSION_PROMPT, "x")
+        self.assertIn("Credit balance is too low", str(ctx.exception))
+
+    def test_repeated_batch_failures_are_reported_once(self):
+        os.environ["FAKE_SUMMARIZER_FAIL"] = "1"
+        saved, dd.BATCH_CHARS = dd.BATCH_CHARS, 10
+        try:
+            errors = dd.summarize([sess("s1", NOW - 900), sess("s2", NOW - 800)], {}, NOW, lambda d, t: None)
+        finally:
+            dd.BATCH_CHARS = saved
+        self.assertEqual(len(errors), 1)
 
     def test_cmd_has_required_flags(self):
         os.environ.pop("PRESENT_SUMMARIZER")

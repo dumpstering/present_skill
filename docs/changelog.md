@@ -17,3 +17,4 @@ Auto-maintained by the doc-guard hook. Each commit appends an entry.
 - `5775948` feat(dashboard): /present:present dashboard command, tab reuse, ADR-004 (README.md,skills/present/SKILL.md,skills/present/dashboard.py,skills/present/dashboard_data.py,skills/present/present.py) — 2026-12-18
 - `73334e2` fix(dashboard): stable threads fingerprint, nonce-proof ping, keep the token out of argv and chat (skills/present/dashboard.py,skills/present/dashboard_data.py,skills/present/present.py,tests/test_dashboard_data.py,tests/test_dashboard_helper.py) — 2026-12-18
 - `2738b07` fix(dashboard): read the job state before the snapshot (skills/present/dashboard.py,tests/test_dashboard_helper.py) — 2026-12-18
+- `241b4d3` fix(dashboard): 403 on any bad token, no auto re-billing of failures, name failure causes (skills/present/dashboard.py,skills/present/dashboard_data.py,tests/fake_summarizer.py,tests/test_dashboard_data.py,tests/test_dashboard_helper.py) — 2026-12-18

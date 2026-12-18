@@ -24,6 +24,7 @@ RUNNING_SECONDS = 600             # written to this recently: the session is sti
 RUNNING_RESUMMARY_SECONDS = 1800  # a running session is re-summarized at most this often
 BATCH_CHARS = 60_000              # digest text per summarizer call
 CACHE_DAYS = 31                   # the widest window is 30 days
+AUTO_RETRY_SECONDS = 1800         # an automatic refresh skips what failed in the last 30 minutes
 
 
 def load_cache(path=CACHE_FILE):
@@ -193,14 +194,18 @@ def run_summarizer(schema, prompt, stdin_text, timeout=CALL_TIMEOUT):
         raise SummarizerError(f"{cmd[0]} not found on PATH") from None
     except subprocess.TimeoutExpired:
         raise SummarizerError(f"summarizer timed out after {timeout} s") from None
-    if r.returncode != 0:
-        detail = (r.stderr or r.stdout).strip().splitlines()
-        raise SummarizerError(f"summarizer exited {r.returncode}: {detail[-1][:200] if detail else 'no output'}")
     try:
         out = json.loads(r.stdout)
     except ValueError:
-        raise SummarizerError("summarizer printed something other than JSON") from None
-    if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+        out = None
+    if isinstance(out, dict) and out.get("is_error"):  # the CLI's own words, e.g. "Not logged in"
+        raise SummarizerError(f"claude: {str(out.get('result') or out.get('subtype') or 'error')[:200]}")
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout).strip().splitlines()
+        raise SummarizerError(f"summarizer exited {r.returncode}: {detail[-1][:200] if detail else 'no output'}")
+    if not isinstance(out, dict):
+        raise SummarizerError("summarizer printed something other than JSON")
+    if not isinstance(out.get("structured_output"), dict):
         raise SummarizerError(f"summarizer returned no usable result ({out.get('subtype') or 'unknown'})")
     log_line(kind="summarizer", cost_usd=out.get("total_cost_usd"), seconds=round(time.time() - started, 1))
     return out["structured_output"]
@@ -220,7 +225,7 @@ def _record(s, item, now):
 def summarize(stale, cache, now, on_batch):
     """Summarize `stale` sessions into `cache` batch by batch; returns an error string per failed batch."""
     by_id = {s["id"]: s for s in stale}
-    work = batches([(s["id"], threads.session_block(s, now)) for s in stale])
+    work = batches([(s["id"], threads.session_block(s, now)) for s in stale], BATCH_CHARS)
     errors, done = [], 0
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
         futures = [pool.submit(run_summarizer, SESSION_SCHEMA, SESSION_PROMPT, "\n".join(t for _, t in batch))
@@ -236,7 +241,7 @@ def summarize(stale, cache, now, on_batch):
                 log_line(kind="error", error=str(exc))
             done += 1
             on_batch(done, len(work))
-    return errors
+    return list(dict.fromkeys(errors))  # N failing batches usually fail for one reason
 
 
 def threads_fingerprint(records, git):
