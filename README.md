@@ -21,6 +21,8 @@ anywhere, and the page's security policy blocks all network access.
   recent Claude Code, Codex and Pi sessions. One tab ranks what was left open,
   with its age and the command to pick it back up. The other summarizes every
   session by topic and outcome, and shows which are still running.
+  `/present:present recap` shows only the session summaries and leaves out
+  one-turn runs launched by other agents, sessions with no reply, and copies.
 - **Thirteen page styles**, keyboard, mouse and touch navigation, history of
   every reply in the chat, and a live "12 min ago" on each one.
 
@@ -97,16 +99,17 @@ In a chat:
 |---|---|
 | `/present:present` | Opens the previous reply as a page |
 | `/present:present back 2` | The reply before that |
-| `/present:present open` | Reopens the newest page (use this if you closed the tab) |
+| `/present:present open` | Reopens the newest page, or brings its tab forward |
 | `/present:present theme` | Lists the styles |
 | `/present:present theme brutalist-raw` | Switches every open page to that style |
 | `/present:present status` | Shows the current state |
 | `/present:present threads` | Loose threads from the last day (`4h`, `1w`, `1m` and so on for other windows) |
+| `/present:present recap 1w` | What every real session did, skipping agent-launched runs, empty sessions and copies |
 
 From a shell (`python` on Windows, `python3` elsewhere):
 
 ```
-python3 present.py show <file.md> [--kind reply|question|plan] [--session=ID] [--open] [--no-open]
+python3 present.py show <file.md> [--kind reply|question|plan|threads|recap] [--session=ID] [--open] [--no-open]
 python3 present.py turn [--back N] [--session=ID] [--open] [--no-open]
 python3 present.py theme [id]
 python3 present.py on | off | status | last | prune
@@ -145,17 +148,22 @@ To add a style, add a `:root[data-theme="<id>"]` token block in
   whenever its tab is shown or focused. `out/<session>.index.js` lists every
   reply's title and is fetched only when the history list opens. A chat keeps
   its last 500 replies.
-- In hook mode every reply is stored, so the history covers the whole chat.
-  Short replies update an open page but never open a tab; only the presenting
-  thresholds above do that. The hook reads the transcript from the end, so a
-  long chat costs no more per turn than a short one.
+- In hook mode every reply is stored and shown, short ones too, so the history
+  covers the whole chat. The hook reads the transcript from the end, so a long
+  chat costs no more per turn than a short one.
 - `out/_assets/` holds copies of `page.js` and `marked.umd.js`, because
   browsers restrict a page opened from disk to files in its own folder.
 - The first presented reply in a chat opens a tab in the default browser.
-  Later ones only rewrite the feed. A closed tab is not detected: use `/present:present open`.
+  Later ones rewrite the feed. On macOS with Chrome, Safari, Arc, Brave, Edge,
+  Chromium or Vivaldi as the default browser, each reply also checks over Apple
+  Events that the chat's tab is still there and reopens it if you closed it
+  (macOS asks once for Automation permission). With Firefox, on other systems
+  or without that permission, a closed tab stays closed until
+  `/present:present open`.
 - When `template.html` or `page.js` changes, an open page reloads itself once.
-- Nothing can pull the browser to the front. A page that arrives while its
-  tab is hidden puts `(new)` in the tab title. The tab icon is a dot in the
+- On macOS a question or plan brings the chat's tab to the front (see
+  `PRESENT_FOCUS`); other replies stay in the background. A page that arrives
+  while its tab is hidden puts `(new)` in the tab title. The tab icon is a dot in the
   style's accent color that changes color when Claude is waiting on you, and
   question and plan pages show a banner saying so, with a "Jump to the
   question" button on long ones.

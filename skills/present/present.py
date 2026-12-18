@@ -11,6 +11,7 @@ the first call opens a tab, later calls only rewrite the feed.
 CLI:
   present.py show <file.md | ->  [--kind reply|question|plan] [--session=ID] [--open] [--no-open]
   present.py show <board.json>   --kind threads [--session=ID]   (a loose-threads board; see threads.py)
+  present.py show <board.json>   --kind recap [--session=ID]     (sessions only; threads.py --recap)
   present.py turn                [--back N] [--session=ID] [--open] [--no-open]
   present.py theme [id]
   present.py on | off | status | last | prune
@@ -92,7 +93,7 @@ OPEN_HTML_RE = re.compile(
     r"(^|[;&|]\s*|\s)(open|xdg-open|start|Start-Process|Invoke-Item|ii)\s+[^;&|]*\.html?\b", re.I)
 
 LABELS = {"reply": "Reply", "question": "Waiting on you", "ask": "Waiting on you",
-          "plan": "Plan for approval", "threads": "Loose threads"}
+          "plan": "Plan for approval", "threads": "Loose threads", "recap": "Session recap"}
 THREAD_PRIORITIES = ("high", "medium", "low")
 THREAD_EFFORTS = ("quick", "medium", "long")
 THREAD_FIELDS = ("title", "why", "next", "project", "source", "session")
@@ -317,12 +318,17 @@ def build_id():
     return digest.hexdigest()[:10]
 
 
-def threads_board(board):
-    """A loose-threads board from Claude's JSON -> (markdown for the document view, cleaned board).
+def threads_board(board, recap=False):
+    """A loose-threads board, or with recap a sessions-only one, from Claude's JSON ->
+    (markdown for the document view, cleaned board).
     Raises ValueError naming what is wrong, so Claude can fix the file and retry."""
-    threads = board.get("threads") if isinstance(board, dict) else None
+    if not isinstance(board, dict):
+        raise ValueError("the board must be a JSON object")
+    threads = board.get("threads", []) if recap else board.get("threads")
     if not isinstance(threads, list):
         raise ValueError('the board needs a "threads" list')
+    if recap and not isinstance(board.get("sessions"), list):
+        raise ValueError('a recap needs a "sessions" list')
     clean = []
     for i, t in enumerate(threads, 1):
         if not isinstance(t, dict) or not str(t.get("title") or "").strip():
@@ -343,7 +349,7 @@ def threads_board(board):
         c["topics"] = [{"topic": str(tp.get("topic") or "").strip(), "outcome": str(tp.get("outcome") or "").strip()}
                        for tp in (x.get("topics") or []) if isinstance(tp, dict) and tp.get("topic")]
         sessions.append(c)
-    title = str(board.get("title") or "Loose threads").strip()
+    title = str(board.get("title") or ("Session recap" if recap else "Loose threads")).strip()
     summary = str(board.get("summary") or "").strip()
     lines = [f"# {title}", ""] + ([summary, ""] if summary else [])
     for c in sorted(clean, key=lambda c: THREAD_PRIORITIES.index(c["priority"])):
@@ -361,7 +367,10 @@ def threads_board(board):
         lines += [f"- **{tp['topic']}**: {tp['outcome']}" for tp in c["topics"]] + ([""] if c["topics"] else [])
         if c["resume"]:
             lines += ["```", c["resume"], "```", ""]
-    return "\n".join(lines), {"title": title, "summary": summary, "threads": clean, "sessions": sessions}
+    cleaned = {"title": title, "summary": summary, "threads": clean, "sessions": sessions}
+    if recap:
+        cleaned["mode"] = "recap"
+    return "\n".join(lines), cleaned
 
 
 def render(session_id, cwd, kind, markdown, options=None, board=None):
@@ -419,6 +428,52 @@ def want_focus(kind):
     return kind in ("question", "ask", "plan")
 
 
+# macOS: find the page's tab in the browser `open` would use, so a closed tab comes back on the next
+# reply and an open one is never duplicated. Firefox can't list its tabs over Apple Events, so with
+# it (or without Automation permission) the caller falls back to opening once per session.
+TAB_SCRIPT = r'''
+ObjC.import("AppKit");
+var SCRIPTABLE = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium", "Vivaldi", "Safari"];
+function run(argv) {
+  var url = argv[0], focus = argv[1] === "1";
+  var handler = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString(url));
+  var name = handler.isNil() ? "" : ObjC.unwrap(handler.lastPathComponent).replace(/\.app$/, "");
+  if (SCRIPTABLE.indexOf(name) < 0) return "unsupported: " + name;
+  var app = Application(name);
+  if (!app.running()) return "none";
+  var urls = app.windows.tabs.url();  // one Apple Event for every tab: [[window 1 urls], ...]
+  for (var w = 0; w < urls.length; w++) {
+    for (var t = 0; t < urls[w].length; t++) {
+      if ((urls[w][t] || "").indexOf(url) !== 0) continue;
+      if (focus) {
+        try {
+          var win = app.windows[w];
+          if (name === "Safari") win.currentTab = win.tabs[t]; else win.activeTabIndex = t + 1;
+          win.index = 1;
+          app.activate();
+        } catch (e) {}
+      }
+      return "found";
+    }
+  }
+  return "none";
+}
+'''
+
+
+def find_tab(path, focus):
+    """'found' (brought forward when focus), 'none', or None when the browser can't be asked."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", TAB_SCRIPT, path.as_uri(), "1" if focus else "0"],
+                           capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    answer = r.stdout.strip()
+    return answer if answer in ("found", "none") else None
+
+
 def open_page(path, focus=True):
     try:
         if sys.platform == "win32":
@@ -440,9 +495,15 @@ def present(session_id, cwd, kind, markdown, options=None, reason="", event="cli
         return None, "dry-run"
     path, key = render(session_id, cwd, kind, markdown, options, board)
     opened = opened_marker(key)
-    if open_mode == "always" or (open_mode == "auto" and not opened.exists()):
-        # A page someone asked for comes forward; a hook's mirror only does when Claude is waiting.
-        how = open_page(path, focus=event == "cli" or want_focus(kind))
+    # A page someone asked for comes forward; a hook's mirror only does when Claude is waiting.
+    focus = event == "cli" or want_focus(kind)
+    tab = find_tab(path, focus) if open_mode != "never" else None
+    if tab == "found":
+        how = "updated in place" + (", brought forward" if focus else "")
+    elif open_mode == "always" or (open_mode == "auto" and (tab == "none" or not opened.exists())):
+        how = open_page(path, focus)
+        if how == "opened" and tab == "none" and opened.exists():
+            how = "reopened"
         opened.touch()
     else:
         how = "updated in place" if opened.exists() else "stored, no tab yet"
@@ -593,11 +654,11 @@ def cmd_show(args):
         print("Nothing to present: the file is empty.")
         return 1
     board = None
-    if args.kind == "threads":
+    if args.kind in ("threads", "recap"):
         try:
-            markdown, board = threads_board(json.loads(markdown))
+            markdown, board = threads_board(json.loads(markdown), recap=args.kind == "recap")
         except ValueError as exc:
-            print(f"Not a loose-threads board ({args.file}): {exc}")
+            print(f"Not a {LABELS[args.kind].lower()} board ({args.file}): {exc}")
             return 1
     path, how = present(session_id, os.getcwd(), args.kind, markdown, None, "show", "cli", args.open_mode, board)
     if path:
@@ -671,7 +732,7 @@ def cmd_simple(cmd):
         if not last:
             print("No pages yet.")
             return 1
-        print(f"{open_page(last)}: {last}")
+        print(f"{'brought forward' if find_tab(last, True) == 'found' else open_page(last)}: {last}")
     elif cmd == "prune":
         print("Removed", prune(), "old files.")
     return 0
@@ -690,7 +751,7 @@ def cli(argv):
 
     show = sub.add_parser("show")
     show.add_argument("file")
-    show.add_argument("--kind", choices=["reply", "question", "plan", "threads"], default="reply")
+    show.add_argument("--kind", choices=["reply", "question", "plan", "threads", "recap"], default="reply")
     page_args(show)
     turn = sub.add_parser("turn")
     turn.add_argument("--back", type=int, default=1)

@@ -394,7 +394,7 @@
 
   // Two views of one scan: what is still open, and what every session did (newest first).
   function buildBoard(board) {
-    var threads = board.threads || [], sessions = board.sessions || [];
+    var threads = board.threads || [], sessions = board.sessions || [], recap = board.mode === "recap";
     var box = el("div", "board"), tabs = el("div", "btabs");
     var threadPane = el("div", "bpane"), sessionPane = el("div", "bpane");
     var bar = el("div", "tsort"), list = el("div", "threads"), cards = el("div", "sessions");
@@ -438,18 +438,19 @@
       tabs.appendChild(b);
     });
 
-    box.appendChild(el("h1", "", board.title || "Loose threads"));
+    box.appendChild(el("h1", "", board.title || (recap ? "Session recap" : "Loose threads")));
     if (board.summary) box.appendChild(el("p", "tsummary", board.summary));
-    if (sessions.length) box.appendChild(tabs);
+    if (sessions.length && !recap) box.appendChild(tabs);
     if (!threads.length) threadPane.appendChild(el("p", "tsummary", "Nothing left open."));
     threadPane.append(bar, list);
     sessions.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); }).forEach(function (s) {
       cards.appendChild(sessionCard(s, openCount[s.session] || 0));
     });
+    if (recap && !sessions.length) sessionPane.appendChild(el("p", "tsummary", "No sessions in this window."));
     sessionPane.appendChild(cards);
     box.append(threadPane, sessionPane);
     fill();
-    showPane("threads");
+    showPane(recap ? "sessions" : "threads");
     return box;
   }
 

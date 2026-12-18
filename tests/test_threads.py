@@ -126,5 +126,73 @@ class DigestTest(unittest.TestCase):
             threads.window_seconds("soon")
 
 
+class RecapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.env = {"CLAUDE_CONFIG_DIR": str(root / "claude"), "CODEX_HOME": str(root / "codex"),
+                    "PI_SESSIONS": str(root / "pi")}
+        self.saved = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+        ts = "2026-11-26T20:00:00Z"
+        proj = root / "claude" / "projects" / "-tmp-proj"
+        write_jsonl(proj / "main0001.jsonl", [
+            {"type": "user", "cwd": "/tmp/proj", "timestamp": ts, "message": {"content": "wire up paperclip"}},
+            {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "Proposal ready."}]}},
+            {"type": "user", "timestamp": ts, "message": {"content": "do everything"}},
+            {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "Built the filter."}]}},
+        ])
+        write_jsonl(proj / "noreply1.jsonl", [
+            {"type": "user", "cwd": "/tmp/proj", "timestamp": ts, "message": {"content": "hello?"}},
+        ])
+        codex = root / "codex" / "sessions" / "2026" / "11" / "26"
+        write_jsonl(codex / "rollout-copy.jsonl", [
+            {"type": "session_meta", "timestamp": ts, "payload": {"id": "cdx-copy", "cwd": "/tmp/proj"}},
+            {"type": "response_item", "timestamp": ts, "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "wire up  paperclip"}]}},
+            {"type": "event_msg", "timestamp": ts, "payload": {"type": "task_complete", "last_agent_message": "Proposal ready."}},
+        ])
+        write_jsonl(codex / "rollout-worker.jsonl", [
+            {"type": "session_meta", "timestamp": ts, "payload": {"id": "cdx-worker", "cwd": "/tmp/proj",
+             "source": {"subagent": {"thread_spawn": {"parent_thread_id": "x"}}}}},
+            {"type": "response_item", "timestamp": ts, "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "spawned worker task"}]}},
+            {"type": "event_msg", "timestamp": ts, "payload": {"type": "task_complete", "last_agent_message": "Done."}},
+        ])
+        write_jsonl(root / "pi" / "--tmp--" / "rev.jsonl", [
+            {"type": "session", "id": "pi-review", "cwd": "/tmp/astra", "timestamp": ts},
+            {"type": "message", "timestamp": ts, "message": {"role": "user", "content": [{"type": "text",
+             "text": "You are an adversarial reviewer. Find what is wrong."}]}},
+            {"type": "message", "timestamp": ts, "message": {"role": "assistant", "content": [{"type": "text", "text": "7 blockers."}]}},
+        ])
+        self.full = threads.digest(threads.window_seconds("1d"), use_gh=False)
+        self.recap = threads.digest(threads.window_seconds("1d"), use_gh=False, recap=True)
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def test_codex_worker_threads_are_never_listed(self):
+        self.assertNotIn("spawned worker task", self.full)
+        self.assertNotIn("cdx-worker", self.recap)
+
+    def test_threads_digest_keeps_every_main_session(self):
+        for sid in ("main0001", "noreply1", "cdx-copy", "pi-review"):
+            self.assertIn(f" {sid}: ", self.full)
+        self.assertNotIn("Left out as minor", self.full)
+
+    def test_recap_keeps_real_work_and_names_what_it_left_out(self):
+        self.assertIn("## claude main0001: wire up paperclip", self.recap)
+        self.assertEqual(self.recap.count("\n## "), 1)
+        self.assertIn("Left out as minor: 3 (", self.recap)
+        self.assertIn("pi-review agent-launched", self.recap)
+        self.assertIn("noreply1 no reply", self.recap)
+        self.assertIn("cdx-copy copy of main0001", self.recap)
+
+
 if __name__ == "__main__":
     unittest.main()

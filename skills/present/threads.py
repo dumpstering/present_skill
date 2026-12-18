@@ -10,9 +10,12 @@ ranked result with `present.py show <board.json> --kind threads`.
   --since    1h, 4h, 1d (default), 1w, 1m, or any number with h/d/w/m (m = 30 days)
   --exclude  a session id to leave out, normally the session running this command
   --no-gh    skip the GitHub lookup of open pull requests
+  --recap    leave out minor sessions: one-turn runs launched by another agent (the ask is a role
+             prompt), sessions with no reply, and copies of another session; the digest names them
 
 Roots (env): CLAUDE_CONFIG_DIR (~/.claude), CODEX_HOME (~/.codex), PI_SESSIONS (~/.pi/agent/sessions).
-Subagent transcripts (Claude) and child sessions (Pi) are skipped: their parent reports what they did.
+Subagent transcripts (Claude), worker threads (Codex) and child sessions (Pi) are skipped: their parent
+reports what they did.
 """
 import argparse
 import json
@@ -34,6 +37,8 @@ GIT_TIMEOUT = 5
 # Injected context, not something the user typed: command wrappers, reminders, AGENTS.md blocks.
 NOT_TYPED_RE = re.compile(r"^\s*(<(?!pasted_content)|This session is being continued from a previous conversation|# AGENTS\.md|\[external_agent|Caveat:|Another Claude session sent a message)")
 INTERRUPTED = "[Request interrupted by user"
+# A one-turn session whose only ask is a role prompt was launched by another agent (a reviewer, a worker).
+AGENT_PROMPT_RE = re.compile(r"^\s*(You are (an?|the) |Act as )", re.I)
 QUESTION_END_RE = re.compile(r"\?[\s*_`)\]]*$")
 
 
@@ -129,6 +134,8 @@ def read_codex(path):
             stamps.append(epoch(r["timestamp"]))
         p = r.get("payload") or {}
         if r.get("type") == "session_meta":
+            if isinstance(p.get("source"), dict) and "subagent" in p["source"]:
+                return None  # a worker thread spawned by another session
             cwd, sid = p.get("cwd") or cwd, p.get("id") or sid
         if r.get("type") == "response_item" and p.get("type") == "message":
             text = text_parts(p.get("content"))
@@ -215,7 +222,24 @@ def stamp(ts):
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else "unknown"
 
 
-def digest(since_seconds, exclude="", use_gh=True, now=None):
+def minor_reasons(sessions):
+    """{session id: why} for sessions a recap leaves out: agent-launched, no reply, or a copy of another."""
+    reasons, seen = {}, {}
+    # Richest copy first, so the one kept is the one with the most turns, then the newest.
+    for s in sorted(sessions, key=lambda s: (len(s["turns"]), s["ended"]), reverse=True):
+        first = " ".join(s["turns"][0][0].split())[:200].lower()
+        if not any(outcome for _, outcome in s["turns"]):
+            reasons[s["id"]] = "no reply"
+        elif len(s["turns"]) == 1 and AGENT_PROMPT_RE.match(s["turns"][0][0]):
+            reasons[s["id"]] = "agent-launched"
+        elif first in seen:
+            reasons[s["id"]] = f"copy of {seen[first]}"
+        else:
+            seen[first] = s["id"]
+    return reasons
+
+
+def digest(since_seconds, exclude="", use_gh=True, now=None, recap=False):
     now = now or time.time()
     readers = {"claude": read_claude, "codex": read_codex, "pi": read_pi}
     sessions = []
@@ -223,6 +247,8 @@ def digest(since_seconds, exclude="", use_gh=True, now=None):
         s = readers[source](path)
         if s and s["id"] != exclude and not (exclude and path.stem == exclude):
             sessions.append(s)
+    left_out = minor_reasons(sessions) if recap else {}
+    sessions = [s for s in sessions if s["id"] not in left_out]
     sessions.sort(key=lambda s: s["ended"], reverse=True)
     repos = {}
     for s in sessions:
@@ -230,6 +256,9 @@ def digest(since_seconds, exclude="", use_gh=True, now=None):
             repos[s["cwd"]] = git_state(s["cwd"], use_gh)
 
     out = [f"# Session digest: {len(sessions)} session(s) active since {stamp(now - since_seconds)}", ""]
+    if left_out:
+        out += [f"Left out as minor: {len(left_out)} ("
+                + ", ".join(f"{sid} {why}" for sid, why in sorted(left_out.items(), key=lambda kv: kv[1])) + ")", ""]
     for s in sessions:
         flags = [f for f, on in (("interrupted", s["interrupted"]), ("ends with a question", s["ends_with_question"])) if on]
         running = now - s["ended"] < RUNNING_SECONDS
@@ -269,12 +298,13 @@ def main(argv=None):
     parser.add_argument("--exclude", default="")
     parser.add_argument("--no-gh", action="store_true")
     parser.add_argument("--out", default="")
+    parser.add_argument("--recap", action="store_true")
     args = parser.parse_args(argv)
     try:
         seconds = window_seconds(args.since)
     except ValueError as exc:
         parser.error(str(exc))
-    text = digest(seconds, args.exclude.strip(), not args.no_gh)
+    text = digest(seconds, args.exclude.strip(), not args.no_gh, recap=args.recap)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
         print(f"Digest written: {args.out} ({text.count(chr(10) + '## ')} session(s))")

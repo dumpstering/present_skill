@@ -1,7 +1,7 @@
 ---
 name: present
-description: Open a long reply, plan or question as a formatted page in the user's browser (one tab per chat, updated in place, local files only), or a board of loose threads left open across recent Claude Code, Codex and Pi sessions. Optional. Use for "/present:present", "/present:present threads", "what did I leave open", "loose threads", "open that in the browser", "show me that as a page", or on your own when a read-only reply would run long - past about 400 words, a wide table, or several sections - and the user has not said to keep it in chat.
-argument-hint: "optional: last (default: previous reply) | back N | threads [1h|4h|1d|1w|1m] | open | theme [name] | on | off | status | prune"
+description: Open a long reply, plan or question as a formatted page in the user's browser (one tab per chat, updated in place, local files only), a board of loose threads left open across recent Claude Code, Codex and Pi sessions, or a recap of what those sessions did. Optional. Use for "/present:present", "/present:present threads", "/present:present recap", "what did I leave open", "loose threads", "recap my sessions", "what have I been working on", "open that in the browser", "show me that as a page", or on your own when a read-only reply would run long - past about 400 words, a wide table, or several sections - and the user has not said to keep it in chat.
+argument-hint: "optional: last (default: previous reply) | back N | threads [1h|4h|1d|1w|1m] | recap [1h|4h|1d|1w|1m] | open | theme [name] | on | off | status | prune"
 ---
 
 # Present
@@ -34,6 +34,7 @@ the reply in chat.
 | none, `last` | `present.py turn --session=<id>` - the previous reply, read from the transcript |
 | `back N` | `present.py turn --back N --session=<id>` - N replies back |
 | `threads [window]` | see "Loose threads" below; window defaults to `1d` |
+| `recap [window]` | see "Session recap" below; window defaults to `1d` |
 | `open` | `present.py last` - reopen the newest page |
 | `theme` | `present.py theme` - list the page styles |
 | `theme <name>` | `present.py theme <name>` - switch every open page to that style |
@@ -126,3 +127,24 @@ two tabs: Loose threads (ranked) and Sessions (what each one did).
 
 In chat, give the thread count, the top one or two threads and how many sessions
 ran, plus the page path.
+
+## Session recap (`/present:present recap [1h|4h|1d|1w|1m]`)
+
+What every session that mattered did, without the loose-threads ranking.
+
+1. Run the loose-threads digest command above with `--recap` added. It leaves out
+   one-turn runs launched by another agent (the only ask is a role prompt such as
+   "You are an adversarial reviewer"), sessions with no reply, and copies of another
+   session, and names each one it left out on the `Left out as minor` line.
+2. Also leave out sessions that were plainly throwaway: a one-off quick question, a
+   test ping, a task abandoned after one exchange. Keep anything that produced,
+   decided or changed something. When unsure, keep it.
+3. Write each kept session exactly as in step 2 of Loose threads (summary, topics
+   with outcomes, status). Over about 60 KB, hand that to a Sonnet subagent.
+4. Write a board with `title`, `summary` and `sessions` (no `threads`), then
+   `present.py show <scratch>/board.json --kind recap --session=<id>`.
+   The `summary` says how many sessions are shown, across which projects, and how
+   many were left out as minor.
+
+In chat, give the session count, the two or three biggest pieces of work, how many
+sessions were left out, and the page path.
