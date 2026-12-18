@@ -12,3 +12,4 @@ Auto-maintained by the doc-guard hook. Each commit appends an entry.
 - `8b39b50` refactor(threads): expose collect() and session_block() for the dashboard (skills/present/threads.py,tests/test_threads.py) — 2026-12-18
 - `3f78dd3` feat(dashboard): session cache, staleness and batching (skills/present/dashboard_data.py,tests/test_dashboard_data.py) — 2026-12-18
 - `c45c3e0` feat(dashboard): incremental summaries and threads via headless claude (skills/present/dashboard_data.py,tests/fake_summarizer.py,tests/test_dashboard_data.py) — 2026-12-18
+- `6a27989` feat(dashboard): local helper with token-guarded state and refresh (skills/present/dashboard.py,tests/test_dashboard_helper.py) — 2026-12-18

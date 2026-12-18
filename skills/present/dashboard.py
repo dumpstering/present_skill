@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Local helper behind the session dashboard (ADR-004).
+
+  dashboard.py serve
+
+Binds 127.0.0.1 on a free port, writes DATA/dashboard/helper.json (pid, port, token; mode 600), serves the
+dashboard page and two JSON routes, and runs one incremental refresh at a time with headless claude.
+Every request needs the token and a Host of 127.0.0.1:<port>. It exits after an hour with no requests
+(PRESENT_DASHBOARD_IDLE seconds) while no refresh is running. Standard library only.
+"""
+import hmac
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+HOME = Path(__file__).resolve().parent
+# `python3 -I` leaves the script's folder off sys.path; add this plugin folder (absolute) back, not the cwd.
+sys.path.insert(0, str(HOME))
+import dashboard_data as dd  # noqa: E402
+import threads  # noqa: E402
+
+PREFIX = "/present-dashboard"
+IDLE_SECONDS = int(os.environ.get("PRESENT_DASHBOARD_IDLE") or 3600)
+GIT_TTL = 300  # gh lookups are slow; open PRs are re-read at most every 5 minutes per folder
+ASSETS = {"cards.js": HOME / "cards.js", "dashboard.js": HOME / "dashboard.js",
+          "marked.umd.js": HOME / "vendor" / "marked.umd.js"}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
+       "img-src data:; base-uri 'none'; form-action 'none'")
+
+
+class Helper:
+    def __init__(self, port, token):
+        self.port, self.token = port, token
+        self.lock = threading.Lock()
+        self.last_request = time.time()
+        self.job = {"running": False, "window": None, "done": 0, "total": 0, "error": None, "finished_at": None}
+        self.git_cache = {}
+
+    def git_for(self, cwds):
+        now, out = time.time(), {}
+        for cwd in sorted(set(cwds)):
+            hit = self.git_cache.get(cwd)
+            if not hit or now - hit[0] > GIT_TTL:
+                hit = (now, threads.git_state(cwd, True))
+                self.git_cache[cwd] = hit
+            if hit[1]:
+                out[cwd] = hit[1]
+        return out
+
+    def snapshot(self, window):
+        """Everything the state route and a refresh need for one window, read fresh from disk."""
+        now = time.time()
+        sessions = dd.window_sessions(window, now)
+        cache = dd.load_cache(dd.CACHE_FILE)
+        board = dd.board_for(window, sessions, cache, now)
+        shown = {c["session"] for c in board["sessions"]}
+        records = [cache[sid] for sid in shown if sid in cache]
+        git = self.git_for(s["cwd"] for s in sessions if s["id"] in shown and s["cwd"])
+        built = dd.load_threads(window)
+        threads_stale = bool(records) and (not built or built.get("fingerprint") != dd.threads_fingerprint(records, git))
+        return {"now": now, "sessions": sessions, "board": board, "records": records, "git": git,
+                "threads": (built or {}).get("threads") or [], "threads_stale": threads_stale}
+
+    def state(self, window):
+        snap = self.snapshot(window)
+        stamps = [r.get("summarized_at") for r in snap["records"] if r.get("summarized_at")]
+        with self.lock:
+            job = dict(self.job)
+        return {"window": window, "now": int(snap["now"]), "sessions": snap["board"]["sessions"],
+                "threads": snap["threads"], "hidden_minor": snap["board"]["hidden_minor"],
+                "stale_sessions": len(snap["board"]["stale"]), "threads_stale": snap["threads_stale"],
+                "summarized_at": int(max(stamps)) if stamps else None, "job": job}
+
+    def refresh(self, window, auto):
+        with self.lock:
+            if self.job["running"]:
+                return {"started": False, "reason": "running", "job": dict(self.job)}
+            snap = self.snapshot(window)
+            stale = [s for s in snap["sessions"] if s["id"] in set(snap["board"]["stale"])]
+            if not stale and not snap["threads_stale"]:
+                return {"started": False, "reason": "up_to_date", "job": dict(self.job)}
+            if auto and len(stale) > dd.AUTO_CAP:
+                return {"started": False, "reason": "over_cap", "job": dict(self.job)}
+            self.job = {"running": True, "window": window, "done": 0, "total": 0, "error": None, "finished_at": None}
+            threading.Thread(target=self.run_job, args=(window, stale), daemon=True).start()
+            return {"started": True, "reason": None, "job": dict(self.job)}
+
+    def run_job(self, window, stale):
+        errors = []
+        try:
+            if stale:
+                cache = dd.load_cache(dd.CACHE_FILE)
+
+                def on_batch(done, total):
+                    dd.save_cache(dd.CACHE_FILE, cache)  # cards fill in batch by batch
+                    with self.lock:
+                        self.job.update(done=done, total=total)
+
+                errors += dd.summarize(stale, cache, time.time(), on_batch)
+                dd.save_cache(dd.CACHE_FILE, dd.prune(cache, time.time()))
+            snap = self.snapshot(window)
+            if snap["threads_stale"]:
+                try:
+                    dd.rebuild_threads(window, snap["records"], snap["git"], snap["now"])
+                except dd.SummarizerError as exc:
+                    errors.append(str(exc))
+                    dd.log_line(kind="error", error=str(exc))
+        except Exception as exc:  # a crash here must still end the job, or the page waits forever
+            errors.append(f"refresh crashed: {exc!r}")
+            dd.log_line(kind="error", error=repr(exc))
+        with self.lock:
+            self.job.update(running=False, error="; ".join(errors)[:400] or None, finished_at=int(time.time()))
+
+
+def make_handler(helper):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, body=b"", ctype="application/json", headers=None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def allowed(self):
+            """(path, query) when the token and Host check out, else None after sending 403."""
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            token = (query.get("t") or [""])[0]
+            if self.headers.get("Host") != f"127.0.0.1:{helper.port}" or not hmac.compare_digest(token, helper.token):
+                self.send(403)
+                return None
+            helper.last_request = time.time()
+            return url.path, query
+
+        def window(self, query):
+            w = (query.get("w") or [""])[0]
+            if w not in dd.WINDOWS:
+                self.send(400)
+                return None
+            return w
+
+        def do_GET(self):
+            ok = self.allowed()
+            if not ok:
+                return
+            path, query = ok
+            if path == PREFIX:
+                self.send_page(query)
+            elif path.startswith(PREFIX + "/assets/") and path.rsplit("/", 1)[1] in ASSETS:
+                body = ASSETS[path.rsplit("/", 1)[1]].read_bytes()
+                self.send(200, body, "text/javascript; charset=utf-8")
+            elif path == PREFIX + "/state":
+                w = self.window(query)
+                if w:
+                    self.send(200, json.dumps(helper.state(w)).encode())
+            else:
+                self.send(404)
+
+        def do_POST(self):
+            ok = self.allowed()
+            if not ok:
+                return
+            path, query = ok
+            if path != PREFIX + "/refresh":
+                self.send(404)
+                return
+            w = self.window(query)
+            if w:
+                auto = (query.get("auto") or ["0"])[0] == "1"
+                self.send(200, json.dumps(helper.refresh(w, auto)).encode())
+
+        def send_page(self, query):
+            page = HOME / "dashboard.html"
+            if not page.exists():
+                self.send(404)
+                return
+            self.send(200, page.read_bytes(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP})
+
+    return Handler
+
+
+def write_info(path, info):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(info, fh)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def watch_idle(server, helper):
+    while True:
+        time.sleep(min(30, max(IDLE_SECONDS / 2, 0.5)))
+        with helper.lock:
+            busy = helper.job["running"]
+        if not busy and time.time() - helper.last_request > IDLE_SECONDS:
+            server.shutdown()
+            return
+
+
+def serve():
+    token = secrets.token_urlsafe(32)
+    helper = Helper(0, token)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(helper))
+    helper.port = server.server_address[1]
+    info_path = dd.DASH / "helper.json"
+    write_info(info_path, {"pid": os.getpid(), "port": helper.port, "token": token, "started": int(time.time())})
+    dd.log_line(kind="start", port=helper.port)
+    threading.Thread(target=watch_idle, args=(server, helper), daemon=True).start()
+    try:
+        server.serve_forever()
+    finally:
+        try:
+            if json.loads(info_path.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                info_path.unlink()
+        except (OSError, ValueError):
+            pass
+        dd.log_line(kind="stop", port=helper.port)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["serve"]:
+        print(__doc__.strip())
+        return 2
+    serve()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
