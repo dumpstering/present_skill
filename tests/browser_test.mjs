@@ -377,6 +377,25 @@ for (const [name, engine] of Object.entries(engines)) {
         && /ended early/.test(sess.after.status) && /waiting on you/.test(sess.after.status) && sess.after.sessionAges === 2,
       JSON.stringify(sess));
 
+    // Session recap: the same session cards with no threads pane and no tab bar.
+    const recapFile = join(out, "recap.json");
+    writeFileSync(recapFile, JSON.stringify({ summary: "2 sessions in 2 projects; 5 left out as minor.", sessions: JSON.parse(readFileSync(board2, "utf8")).sessions }));
+    present(out, settings, ["show", recapFile, "--kind", "recap", "--session=recapbrd", "--no-open"]);
+    const recapPage = await browser.newPage();
+    recapPage.on("pageerror", (e) => problems.push(String(e)));
+    await recapPage.goto(pathToFileURL(join(out, "recapbrd.html")).href);
+    await recapPage.waitForFunction(() => document.querySelectorAll("#article .session").length === 2, null, { timeout: 8000 }).catch(() => {});
+    const recap = await recapPage.evaluate(() => ({
+      title: (document.querySelector("#article h1") || {}).textContent,
+      visible: [...document.querySelectorAll("#article .session")].filter((c) => c.offsetParent !== null).length,
+      tabs: document.querySelectorAll("#article .btabs").length,
+      threadsShown: [...document.querySelectorAll("#article .tsort")].filter((c) => c.offsetParent !== null).length,
+      pill: (document.querySelector("#pill") || {}).textContent,
+    }));
+    check("session recap: sessions only, no thread pane or tabs",
+      recap.title === "Session recap" && recap.visible === 2 && recap.tabs === 0 && recap.threadsShown === 0 && /session recap/i.test(recap.pill || ""),
+      JSON.stringify(recap));
+
     // Mouse: one slide per wheel gesture, click right to advance and left to go back, mouse side buttons.
     const mousePage = await browser.newPage({ viewport: { width: 1280, height: 720 } });
     mousePage.on("pageerror", (e) => problems.push(String(e)));
