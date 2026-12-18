@@ -241,13 +241,17 @@ def minor_reasons(sessions):
     return reasons
 
 
-def collect(since_seconds, exclude="", now=None):
-    """Every main session active in the window, newest first, as dicts (see session())."""
+_READ_CACHE = {}  # (path) -> (mtime_ns, size, session or None); used by the long-lived dashboard helper
+
+
+def collect(since_seconds, exclude="", now=None, memo=False):
+    """Every main session active in the window, newest first, as dicts (see session()).
+    memo=True reuses the last parse of any transcript whose size and mtime have not changed."""
     now = now or time.time()
     readers = {"claude": read_claude, "codex": read_codex, "pi": read_pi}
     sessions = []
     for source, path in recent_files(now - since_seconds):
-        s = readers[source](path)
+        s = _read(readers[source], path) if memo else readers[source](path)
         if not s or s["id"] == exclude or (exclude and path.stem == exclude):
             continue
         if SUMMARIZER_MARKER in s["turns"][0][0]:
@@ -255,6 +259,19 @@ def collect(since_seconds, exclude="", now=None):
         sessions.append(s)
     sessions.sort(key=lambda s: s["ended"], reverse=True)
     return sessions
+
+
+def _read(reader, path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    hit = _READ_CACHE.get(str(path))
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    s = reader(path)
+    _READ_CACHE[str(path)] = (st.st_mtime_ns, st.st_size, s)
+    return s
 
 
 def session_block(s, now):

@@ -25,10 +25,10 @@ def iso(seconds_ago):
     return datetime.fromtimestamp(time.time() - seconds_ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def claude_session(root, sid, ask, seconds_ago):
+def claude_session(root, sid, ask, seconds_ago, cwd="/tmp/proj"):
     ts = iso(seconds_ago)
     write_jsonl(root / "claude" / "projects" / "-tmp-proj" / f"{sid}.jsonl", [
-        {"type": "user", "cwd": "/tmp/proj", "timestamp": ts, "message": {"content": ask}},
+        {"type": "user", "cwd": cwd, "timestamp": ts, "message": {"content": ask}},
         {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "Done that."}]}},
         {"type": "user", "timestamp": ts, "message": {"content": "and the next part"}},
         {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "Done too."}]}},
@@ -110,6 +110,10 @@ class HelperTest(HelperCase):
         self.assertEqual(self.call("/state?w=1d", token="wrong")[0], 403)
         self.assertEqual(self.call("/state?w=1d", host="evil.example")[0], 403)
 
+    def test_ping_answers_with_token_only(self):
+        self.assertEqual(self.call("/ping"), (200, {"ok": True}))
+        self.assertEqual(self.call("/ping", token=False)[0], 403)
+
     def test_rejects_unknown_window(self):
         self.assertEqual(self.call("/state?w=5y")[0], 400)
 
@@ -133,6 +137,25 @@ class HelperTest(HelperCase):
         self.assertEqual(state["stale_sessions"], 0)
         self.assertFalse(state["threads_stale"])
         self.assertEqual(len(state["threads"]), 1)
+        self.assertEqual(self.call("/refresh?w=1d&auto=1", method="POST")[1]["reason"], "up_to_date")
+
+
+class GitRepoHelperTest(HelperCase):
+    """Sessions in a real git repo: the threads fingerprint must match between state and refresh."""
+    def setUp(self):
+        self.repo = tempfile.TemporaryDirectory()
+        subprocess.run(["git", "init", "-q", self.repo.name], check=True)
+        super().setUp()
+        claude_session(Path(self.tmp.name), "repo0001", "work in the repo", 600, cwd=self.repo.name)
+
+    def tearDown(self):
+        super().tearDown()
+        self.repo.cleanup()
+
+    def test_threads_fresh_after_refresh_in_a_git_repo(self):
+        self.call("/refresh?w=1d&auto=0", method="POST")
+        state = self.wait_job()
+        self.assertFalse(state["threads_stale"])
         self.assertEqual(self.call("/refresh?w=1d&auto=1", method="POST")[1]["reason"], "up_to_date")
 
 

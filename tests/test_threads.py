@@ -130,6 +130,24 @@ class DigestTest(unittest.TestCase):
         for s in threads.collect(threads.window_seconds("1d"), now=now):
             self.assertIn(threads.session_block(s, now), self.text)
 
+    def test_collect_memo_rereads_only_changed_files(self):
+        reads = []
+        real = threads.read_claude
+        threads.read_claude = lambda path: reads.append(path.stem) or real(path)
+        try:
+            threads._READ_CACHE.clear()
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            first = len(reads)
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            self.assertEqual(len(reads), first)
+            path = next(Path(self.tmp.name).glob("claude/projects/*/aaaa1111.jsonl"))
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("\n")
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            self.assertEqual(reads[first:], ["aaaa1111"])
+        finally:
+            threads.read_claude = real
+
     def test_window_parsing(self):
         self.assertEqual(threads.window_seconds("4h"), 4 * 3600)
         self.assertEqual(threads.window_seconds("1m"), 30 * 86400)

@@ -14,6 +14,7 @@ CLI:
   present.py show <board.json>   --kind recap [--session=ID]     (sessions only; threads.py --recap)
   present.py turn                [--back N] [--session=ID] [--open] [--no-open]
   present.py theme [id]
+  present.py dashboard [1h|4h|1d|1w|1m]   (start the session dashboard helper and open its tab)
   present.py on | off | status | last | prune
   present.py                     (no arguments: hook mode, reads a hook payload on stdin)
 
@@ -43,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -437,7 +439,11 @@ TAB_SCRIPT = r'''
 ObjC.import("AppKit");
 var SCRIPTABLE = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium", "Vivaldi", "Safari"];
 function run(argv) {
-  var url = argv[0], focus = argv[1] === "1";
+  var url = argv[0], focus = argv[1] === "1", dashboard = argv[2] === "dashboard";
+  // A dashboard tab is any 127.0.0.1 dashboard page: its port and token change each time the helper starts.
+  function matches(u) {
+    return dashboard ? u.indexOf("http://127.0.0.1:") === 0 && u.indexOf("/present-dashboard") > 0 : u.indexOf(url) === 0;
+  }
   var handler = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString(url));
   var name = handler.isNil() ? "" : ObjC.unwrap(handler.lastPathComponent).replace(/\.app$/, "");
   if (SCRIPTABLE.indexOf(name) < 0) return "unsupported: " + name;
@@ -446,7 +452,11 @@ function run(argv) {
   var urls = app.windows.tabs.url();  // one Apple Event for every tab: [[window 1 urls], ...]
   for (var w = 0; w < urls.length; w++) {
     for (var t = 0; t < urls[w].length; t++) {
-      if ((urls[w][t] || "").indexOf(url) !== 0) continue;
+      var u = urls[w][t] || "";
+      if (!matches(u)) continue;
+      if (dashboard && u !== url) {
+        try { app.windows[w].tabs[t].url = url; } catch (e) {}
+      }
       if (focus) {
         try {
           var win = app.windows[w];
@@ -463,17 +473,34 @@ function run(argv) {
 '''
 
 
-def find_tab(path, focus):
-    """'found' (brought forward when focus), 'none', or None when the browser can't be asked."""
-    if sys.platform != "darwin":
+def find_tab(target, focus, dashboard=False):
+    """'found' (brought forward when focus), 'none', or None when the browser can't be asked.
+    target is a page Path or a URL; dashboard=True matches any dashboard tab and points it at target."""
+    if sys.platform != "darwin" or os.environ.get("PRESENT_DRY_OPEN") == "1":
         return None
+    url = target if isinstance(target, str) else target.as_uri()
     try:
-        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", TAB_SCRIPT, path.as_uri(), "1" if focus else "0"],
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", TAB_SCRIPT, url, "1" if focus else "0",
+                            "dashboard" if dashboard else "exact"],
                            capture_output=True, text=True, timeout=8)
     except (OSError, subprocess.SubprocessError):
         return None
     answer = r.stdout.strip()
     return answer if answer in ("found", "none") else None
+
+
+def open_url(url, focus=True):
+    """Open an http URL (the dashboard) in the default browser."""
+    if os.environ.get("PRESENT_DRY_OPEN") == "1":
+        return "not opened (PRESENT_DRY_OPEN)"
+    try:
+        if sys.platform == "darwin":
+            subprocess.run(["open"] + ([] if focus else ["-g"]) + [url], check=True, timeout=8)
+        else:
+            webbrowser.open(url)
+        return "opened"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"open failed: {exc}"
 
 
 def open_page(path, focus=True):
@@ -740,6 +767,55 @@ def cmd_simple(cmd):
     return 0
 
 
+# ---------------------------------------------------------------- session dashboard
+
+DASH_DIR = DATA / "dashboard"
+DASH_WINDOWS = ("1h", "4h", "1d", "1w", "1m")
+HELPER_START_SECONDS = 5
+
+
+def read_helper():
+    try:
+        info = json.loads((DASH_DIR / "helper.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def helper_answers(info):
+    """True when the helper named in helper.json is alive and accepts its token (pids get reused)."""
+    try:
+        url = f"http://127.0.0.1:{int(info['port'])}/present-dashboard/ping?t={info['token']}"
+        with urllib.request.urlopen(url, timeout=2) as r:
+            return r.status == 200
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def cmd_dashboard(window):
+    info = read_helper()
+    if not (info and helper_answers(info)):
+        stale = info
+        DASH_DIR.mkdir(parents=True, exist_ok=True)
+        with open(DASH_DIR / "helper.log", "ab") as log:
+            subprocess.Popen([sys.executable, "-I", str(HOME / "dashboard.py"), "serve"], stdin=subprocess.DEVNULL,
+                             stdout=log, stderr=log, start_new_session=True)
+        info, deadline = None, time.time() + HELPER_START_SECONDS
+        while time.time() < deadline:
+            candidate = read_helper()
+            if candidate and candidate != stale and helper_answers(candidate):
+                info = candidate
+                break
+            time.sleep(0.1)
+        if not info:
+            print(f"The dashboard helper did not start. See {DASH_DIR / 'helper.log'}.")
+            return 1
+    url = f"http://127.0.0.1:{info['port']}/present-dashboard?t={info['token']}&w={window}"
+    how = "brought forward" if find_tab(url, True, dashboard=True) == "found" else open_url(url, True)
+    print(f"Dashboard: {url} ({how})")
+    return 0
+
+
 def cli(argv):
     parser = argparse.ArgumentParser(prog="present.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -760,6 +836,8 @@ def cli(argv):
     page_args(turn)
     theme = sub.add_parser("theme")
     theme.add_argument("id", nargs="?", default="")
+    dash = sub.add_parser("dashboard")
+    dash.add_argument("window", nargs="?", default="1d", choices=DASH_WINDOWS)
     for name in ("on", "off", "status", "last", "prune"):
         sub.add_parser(name)
 
@@ -768,6 +846,8 @@ def cli(argv):
         return cmd_show(args)
     if args.cmd == "theme":
         return cmd_theme(args.id)
+    if args.cmd == "dashboard":
+        return cmd_dashboard(args.window)
     if args.cmd == "turn":
         if args.back < 1:
             parser.error("--back must be 1 or more")

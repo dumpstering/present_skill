@@ -53,7 +53,7 @@ def is_stale(s, record, now):
 
 
 def window_sessions(window, now, exclude=""):
-    return threads.collect(threads.window_seconds(window), exclude, now)
+    return threads.collect(threads.window_seconds(window), exclude, now, memo=True)
 
 
 def board_for(window, sessions, cache, now):
@@ -256,12 +256,12 @@ def load_threads(window):
     return data if isinstance(data, dict) else None
 
 
-def rebuild_threads(window, records, git, now):
+def rebuild_threads(window, records, git, now, fingerprint=None):
     payload = {"sessions": [{k: r.get(k) for k in ("session", "title", "project", "source", "at", "summary",
                                                    "open_threads")} for r in records],
                "git": git}
     out = run_summarizer(THREADS_SCHEMA, THREADS_PROMPT, json.dumps(payload, indent=1))
-    result = {"fingerprint": threads_fingerprint(records, git), "built_at": int(now),
+    result = {"fingerprint": fingerprint or threads_fingerprint(records, git), "built_at": int(now),
               "threads": out.get("threads") or []}
     save_cache(threads_file(window), result)
     return result

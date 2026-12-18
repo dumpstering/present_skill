@@ -28,7 +28,8 @@ import threads  # noqa: E402
 
 PREFIX = "/present-dashboard"
 IDLE_SECONDS = int(os.environ.get("PRESENT_DASHBOARD_IDLE") or 3600)
-GIT_TTL = 300  # gh lookups are slow; open PRs are re-read at most every 5 minutes per folder
+# Polls read plain git state (cached a minute); only a refresh asks gh for open PRs, which takes ~0.6 s a folder.
+GIT_TTL = {False: 60, True: 300}
 ASSETS = {"cards.js": HOME / "cards.js", "dashboard.js": HOME / "dashboard.js"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
        "img-src data:; base-uri 'none'; form-action 'none'")
@@ -42,13 +43,13 @@ class Helper:
         self.job = {"running": False, "window": None, "done": 0, "total": 0, "error": None, "finished_at": None}
         self.git_cache = {}
 
-    def git_for(self, cwds):
+    def git_for(self, cwds, use_gh=False):
         now, out = time.time(), {}
         for cwd in sorted(set(cwds)):
-            hit = self.git_cache.get(cwd)
-            if not hit or now - hit[0] > GIT_TTL:
-                hit = (now, threads.git_state(cwd, True))
-                self.git_cache[cwd] = hit
+            hit = self.git_cache.get((cwd, use_gh))
+            if not hit or now - hit[0] > GIT_TTL[use_gh]:
+                hit = (now, threads.git_state(cwd, use_gh))
+                self.git_cache[(cwd, use_gh)] = hit
             if hit[1]:
                 out[cwd] = hit[1]
         return out
@@ -61,10 +62,11 @@ class Helper:
         board = dd.board_for(window, sessions, cache, now)
         shown = {c["session"] for c in board["sessions"]}
         records = [cache[sid] for sid in shown if sid in cache]
-        git = self.git_for(s["cwd"] for s in sessions if s["id"] in shown and s["cwd"])
+        cwds = [s["cwd"] for s in sessions if s["id"] in shown and s["cwd"]]
+        git = self.git_for(cwds)
         built = dd.load_threads(window)
         threads_stale = bool(records) and (not built or built.get("fingerprint") != dd.threads_fingerprint(records, git))
-        return {"now": now, "sessions": sessions, "board": board, "records": records, "git": git,
+        return {"now": now, "sessions": sessions, "board": board, "records": records, "git": git, "cwds": cwds,
                 "threads": (built or {}).get("threads") or [], "threads_stale": threads_stale}
 
     def state(self, window):
@@ -107,7 +109,9 @@ class Helper:
             snap = self.snapshot(window)
             if snap["threads_stale"]:
                 try:
-                    dd.rebuild_threads(window, snap["records"], snap["git"], snap["now"])
+                    # Content gets open PRs too; the fingerprint stays on plain git so polls can match it.
+                    dd.rebuild_threads(window, snap["records"], self.git_for(snap["cwds"], use_gh=True), snap["now"],
+                                       fingerprint=dd.threads_fingerprint(snap["records"], snap["git"]))
                 except dd.SummarizerError as exc:
                     errors.append(str(exc))
                     dd.log_line(kind="error", error=str(exc))
@@ -161,6 +165,8 @@ def make_handler(helper):
             elif path.startswith(PREFIX + "/assets/") and path.rsplit("/", 1)[1] in ASSETS:
                 body = ASSETS[path.rsplit("/", 1)[1]].read_bytes()
                 self.send(200, body, "text/javascript; charset=utf-8")
+            elif path == PREFIX + "/ping":
+                self.send(200, b'{"ok": true}')
             elif path == PREFIX + "/state":
                 w = self.window(query)
                 if w:

@@ -172,6 +172,10 @@ class SummarizerTest(unittest.TestCase):
         self.assertNotEqual(dd.threads_fingerprint(records, {"/a": {"uncommitted": 0}}),
                             dd.threads_fingerprint(records, {"/a": {"uncommitted": 3}}))
 
+    def test_rebuild_threads_keeps_the_given_fingerprint(self):
+        dd.rebuild_threads("1d", [record("s1", 100, 200)], {"/a": {"open_prs": []}}, NOW, fingerprint="abc")
+        self.assertEqual(dd.load_threads("1d")["fingerprint"], "abc")
+
     def test_rebuild_threads_writes_file(self):
         out = dd.rebuild_threads("1d", [record("s1", 100, 200)], {}, NOW)
         self.assertEqual(out["threads"][0]["title"], "Fake thread")
