@@ -7,3 +7,4 @@ Auto-maintained by the doc-guard hook. Each commit appends an entry.
 - `a5ffc2c` chore: one changelog entry for #11 (CHANGELOG.md) — 2026-11-26
 - `61ae1df` feat: session recap mode, and reopen a closed tab on the next reply (README.md,skills/present/SKILL.md,skills/present/page.js,skills/present/present.py,skills/present/threads.py) — 2026-12-17
 - `52a872f` docs: session dashboard design () — 2026-12-18
+- `598fe7d` docs: session dashboard implementation plan () — 2026-12-18
