@@ -240,8 +240,11 @@ def summarize(stale, cache, now, on_batch):
 
 
 def threads_fingerprint(records, git):
+    """Changes when a session's summary or a folder's branch, unpushed count or clean/dirty state changes.
+    Exact uncommitted counts are left out: agents editing a repo would make the threads stale every minute."""
     pairs = sorted((r["session"], r.get("summarized_through", 0)) for r in records)
-    return hashlib.sha1((json.dumps(pairs) + json.dumps(git, sort_keys=True)).encode()).hexdigest()
+    folders = {cwd: [g.get("branch"), bool(g.get("uncommitted")), g.get("unpushed")] for cwd, g in git.items()}
+    return hashlib.sha1((json.dumps(pairs) + json.dumps(folders, sort_keys=True)).encode()).hexdigest()
 
 
 def threads_file(window):

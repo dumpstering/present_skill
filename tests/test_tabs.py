@@ -118,6 +118,38 @@ class DashboardCommandTest(unittest.TestCase):
         self.assertNotEqual(self.info()["port"], 9)
         self.assertTrue(self.state_ok())
 
+    def test_dashboard_ignores_an_impostor_on_the_port(self):
+        import http.server
+        import threading
+
+        class Yes(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"proof": "nope", "ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        impostor = http.server.HTTPServer(("127.0.0.1", 0), Yes)
+        threading.Thread(target=impostor.serve_forever, daemon=True).start()
+        try:
+            port = impostor.server_address[1]
+            (self.data / "dashboard").mkdir(parents=True)
+            (self.data / "dashboard" / "helper.json").write_text(json.dumps({"pid": 1, "port": port, "token": "x"}))
+            r = self.run_dashboard()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotEqual(self.info()["port"], port)
+        finally:
+            impostor.shutdown()
+
+    def test_dashboard_never_prints_the_token(self):
+        r = self.run_dashboard()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self.info()["token"], r.stdout + r.stderr)
+
     def test_dashboard_reuses_live_helper(self):
         self.assertEqual(self.run_dashboard().returncode, 0)
         first = self.info()["pid"]
@@ -134,9 +166,12 @@ class DashboardTabModeTest(unittest.TestCase):
             stdout = "found"
 
         with mock.patch.object(present.sys, "platform", "darwin"), \
-                mock.patch.object(present.subprocess, "run", lambda argv, **kw: seen.append(argv) or Done()):
-            self.assertEqual(present.find_tab("http://127.0.0.1:5/present-dashboard?t=x", True, dashboard=True), "found")
-        self.assertEqual(seen[0][-2:], ["1", "dashboard"])
+                mock.patch.object(present.subprocess, "run", lambda argv, **kw: seen.append((argv, kw)) or Done()):
+            self.assertEqual(present.find_tab("http://127.0.0.1:5/present-dashboard?t=secret", True, dashboard=True), "found")
+        argv, kw = seen[0]
+        self.assertEqual(argv[-2:], ["1", "dashboard"])
+        self.assertFalse(any("secret" in a for a in argv))  # other accounts can read argv with ps
+        self.assertIn("secret", kw["env"]["PRESENT_URL"])
 
 
 if __name__ == "__main__":

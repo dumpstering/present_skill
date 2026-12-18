@@ -169,8 +169,14 @@ class SummarizerTest(unittest.TestCase):
 
     def test_threads_fingerprint_changes_with_git(self):
         records = [record("s1", 100, 200)]
-        self.assertNotEqual(dd.threads_fingerprint(records, {"/a": {"uncommitted": 0}}),
-                            dd.threads_fingerprint(records, {"/a": {"uncommitted": 3}}))
+        self.assertNotEqual(dd.threads_fingerprint(records, {"/a": {"branch": "main", "unpushed": 0}}),
+                            dd.threads_fingerprint(records, {"/a": {"branch": "main", "unpushed": 2}}))
+
+    def test_threads_fingerprint_ignores_uncommitted_churn(self):
+        records = [record("s1", 100, 200)]
+        fp = lambda n: dd.threads_fingerprint(records, {"/a": {"branch": "main", "uncommitted": n, "unpushed": 0}})
+        self.assertEqual(fp(3), fp(5))
+        self.assertNotEqual(fp(3), fp(0))
 
     def test_rebuild_threads_keeps_the_given_fingerprint(self):
         dd.rebuild_threads("1d", [record("s1", 100, 200)], {"/a": {"open_prs": []}}, NOW, fingerprint="abc")

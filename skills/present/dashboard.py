@@ -8,6 +8,7 @@ dashboard page and two JSON routes, and runs one incremental refresh at a time w
 Every request needs the token and a Host of 127.0.0.1:<port>. It exits after an hour with no requests
 (PRESENT_DASHBOARD_IDLE seconds) while no refresh is running. Standard library only.
 """
+import hashlib
 import hmac
 import html
 import json
@@ -156,6 +157,10 @@ def make_handler(helper):
             return w
 
         def do_GET(self):
+            url = urlsplit(self.path)
+            if url.path == PREFIX + "/ping":
+                self.ping(parse_qs(url.query))
+                return
             ok = self.allowed()
             if not ok:
                 return
@@ -165,8 +170,6 @@ def make_handler(helper):
             elif path.startswith(PREFIX + "/assets/") and path.rsplit("/", 1)[1] in ASSETS:
                 body = ASSETS[path.rsplit("/", 1)[1]].read_bytes()
                 self.send(200, body, "text/javascript; charset=utf-8")
-            elif path == PREFIX + "/ping":
-                self.send(200, b'{"ok": true}')
             elif path == PREFIX + "/state":
                 w = self.window(query)
                 if w:
@@ -186,6 +189,19 @@ def make_handler(helper):
             if w:
                 auto = (query.get("auto") or ["0"])[0] == "1"
                 self.send(200, json.dumps(helper.refresh(w, auto)).encode())
+
+        def ping(self, query):
+            """Proves this is the helper named in helper.json without anyone sending the token: the caller
+            sends a nonce and checks the HMAC."""
+            nonce = (query.get("n") or [""])[0]
+            if self.headers.get("Host") != f"127.0.0.1:{helper.port}":
+                self.send(403)
+            elif not nonce or len(nonce) > 128:
+                self.send(400)
+            else:
+                helper.last_request = time.time()
+                proof = hmac.new(helper.token.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+                self.send(200, json.dumps({"proof": proof}).encode())
 
         def send_page(self, query):
             self.send(200, render_page(helper.token).encode(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP})

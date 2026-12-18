@@ -1,5 +1,7 @@
 """The dashboard helper over real HTTP: run with `python3 -m unittest tests/test_dashboard_helper.py` from the
 repo root. Every test starts `dashboard.py serve` against fixture transcripts and the fake summarizer."""
+import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -110,9 +112,13 @@ class HelperTest(HelperCase):
         self.assertEqual(self.call("/state?w=1d", token="wrong")[0], 403)
         self.assertEqual(self.call("/state?w=1d", host="evil.example")[0], 403)
 
-    def test_ping_answers_with_token_only(self):
-        self.assertEqual(self.call("/ping"), (200, {"ok": True}))
-        self.assertEqual(self.call("/ping", token=False)[0], 403)
+    def test_ping_proves_it_knows_the_token(self):
+        status, body = self.call("/ping?n=abc123", token=False)
+        self.assertEqual(status, 200)
+        expected = hmac.new(self.info["token"].encode(), b"abc123", hashlib.sha256).hexdigest()
+        self.assertEqual(body, {"proof": expected})
+        self.assertEqual(self.call("/ping", token=False)[0], 400)
+        self.assertEqual(self.call("/ping?n=abc123", token=False, host="evil.example")[0], 403)
 
     def test_rejects_unknown_window(self):
         self.assertEqual(self.call("/state?w=5y")[0], 400)

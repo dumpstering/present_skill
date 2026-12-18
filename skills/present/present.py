@@ -36,10 +36,12 @@ Env knobs:
 """
 import argparse
 import hashlib
+import hmac
 import html
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -439,7 +441,14 @@ TAB_SCRIPT = r'''
 ObjC.import("AppKit");
 var SCRIPTABLE = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium", "Vivaldi", "Safari"];
 function run(argv) {
-  var url = argv[0], focus = argv[1] === "1", dashboard = argv[2] === "dashboard";
+  // The URL comes in the environment, not argv: other accounts can read argv with ps, and the
+  // dashboard URL carries its token.
+  var url = ObjC.unwrap($.NSProcessInfo.processInfo.environment.objectForKey("PRESENT_URL"));
+  var focus = argv[0] === "1", dashboard = argv[1] === "dashboard";
+  function openIt() {
+    $.NSWorkspace.sharedWorkspace.openURL($.NSURL.URLWithString(url));
+    return "opened";
+  }
   // A dashboard tab is any 127.0.0.1 dashboard page: its port and token change each time the helper starts.
   function matches(u) {
     return dashboard ? u.indexOf("http://127.0.0.1:") === 0 && u.indexOf("/present-dashboard") > 0 : u.indexOf(url) === 0;
@@ -448,7 +457,7 @@ function run(argv) {
   var name = handler.isNil() ? "" : ObjC.unwrap(handler.lastPathComponent).replace(/\.app$/, "");
   if (SCRIPTABLE.indexOf(name) < 0) return "unsupported: " + name;
   var app = Application(name);
-  if (!app.running()) return "none";
+  if (!app.running()) return dashboard ? openIt() : "none";
   var urls = app.windows.tabs.url();  // one Apple Event for every tab: [[window 1 urls], ...]
   for (var w = 0; w < urls.length; w++) {
     for (var t = 0; t < urls[w].length; t++) {
@@ -468,25 +477,26 @@ function run(argv) {
       return "found";
     }
   }
-  return "none";
+  return dashboard ? openIt() : "none";
 }
 '''
 
 
 def find_tab(target, focus, dashboard=False):
     """'found' (brought forward when focus), 'none', or None when the browser can't be asked.
-    target is a page Path or a URL; dashboard=True matches any dashboard tab and points it at target."""
+    target is a page Path or a URL. dashboard=True matches any dashboard tab and points it at target,
+    and opens target itself when there is none ('opened'), so the token never reaches argv."""
     if sys.platform != "darwin" or os.environ.get("PRESENT_DRY_OPEN") == "1":
         return None
     url = target if isinstance(target, str) else target.as_uri()
     try:
-        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", TAB_SCRIPT, url, "1" if focus else "0",
+        r = subprocess.run(["osascript", "-l", "JavaScript", "-e", TAB_SCRIPT, "1" if focus else "0",
                             "dashboard" if dashboard else "exact"],
-                           capture_output=True, text=True, timeout=8)
+                           capture_output=True, text=True, timeout=8, env={**os.environ, "PRESENT_URL": url})
     except (OSError, subprocess.SubprocessError):
         return None
     answer = r.stdout.strip()
-    return answer if answer in ("found", "none") else None
+    return answer if answer in ("found", "none", "opened") else None
 
 
 def open_url(url, focus=True):
@@ -783,12 +793,16 @@ def read_helper():
 
 
 def helper_answers(info):
-    """True when the helper named in helper.json is alive and accepts its token (pids get reused)."""
+    """True when whatever listens on helper.json's port proves it holds the token, by signing a fresh
+    nonce. The token itself is never sent, so a process squatting on a dead helper's port learns nothing."""
+    nonce = secrets.token_hex(16)
     try:
-        url = f"http://127.0.0.1:{int(info['port'])}/present-dashboard/ping?t={info['token']}"
+        url = f"http://127.0.0.1:{int(info['port'])}/present-dashboard/ping?n={nonce}"
         with urllib.request.urlopen(url, timeout=2) as r:
-            return r.status == 200
-    except (OSError, ValueError, KeyError, TypeError):
+            proof = str(json.loads(r.read()).get("proof") or "")
+        expected = hmac.new(str(info["token"]).encode(), nonce.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(proof, expected)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
@@ -811,8 +825,9 @@ def cmd_dashboard(window):
             print(f"The dashboard helper did not start. See {DASH_DIR / 'helper.log'}.")
             return 1
     url = f"http://127.0.0.1:{info['port']}/present-dashboard?t={info['token']}&w={window}"
-    how = "brought forward" if find_tab(url, True, dashboard=True) == "found" else open_url(url, True)
-    print(f"Dashboard: {url} ({how})")
+    tab = find_tab(url, True, dashboard=True)
+    how = {"found": "brought forward", "opened": "opened"}.get(tab) or open_url(url, True)
+    print(f"Dashboard: http://127.0.0.1:{info['port']}/present-dashboard ({how})")  # no token in the chat
     return 0
 
 

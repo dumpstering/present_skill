@@ -15,3 +15,4 @@ Auto-maintained by the doc-guard hook. Each commit appends an entry.
 - `6a27989` feat(dashboard): local helper with token-guarded state and refresh (skills/present/dashboard.py,tests/test_dashboard_helper.py) — 2026-12-18
 - `1031784` feat(dashboard): dashboard page with timeframe dropdown and live fill-in (skills/present/cards.js,skills/present/dashboard.html,skills/present/dashboard.js,skills/present/dashboard.py,skills/present/page.js) — 2026-12-18
 - `5775948` feat(dashboard): /present:present dashboard command, tab reuse, ADR-004 (README.md,skills/present/SKILL.md,skills/present/dashboard.py,skills/present/dashboard_data.py,skills/present/present.py) — 2026-12-18
+- `73334e2` fix(dashboard): stable threads fingerprint, nonce-proof ping, keep the token out of argv and chat (skills/present/dashboard.py,skills/present/dashboard_data.py,skills/present/present.py,tests/test_dashboard_data.py,tests/test_dashboard_helper.py) — 2026-12-18
