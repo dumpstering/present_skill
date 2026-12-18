@@ -5,6 +5,18 @@ All notable changes to this plugin are listed here. Releases follow
 by [release-please](https://github.com/googleapis/release-please) from
 [Conventional Commits](https://www.conventionalcommits.org).
 
+## [1.2.0](https://github.com/dumpstering/present_skill/compare/v1.1.0...v1.2.0) (2026-12-18)
+
+
+### Features
+
+* session recap mode, and reopen a closed tab on the next reply ([#15](https://github.com/dumpstering/present_skill/issues/15)) ([56cbade](https://github.com/dumpstering/present_skill/commit/56cbade80f9bbdd25669b885b9cd1875821dc3aa))
+
+
+### Fixes
+
+* wrap long lines in code blocks instead of scrolling sideways ([#14](https://github.com/dumpstering/present_skill/issues/14)) ([230ff7c](https://github.com/dumpstering/present_skill/commit/230ff7c2d36cca72c9713aabf25be1d72694297f))
+
 ## [1.1.0](https://github.com/dumpstering/present_skill/compare/v1.0.0...v1.1.0) (2026-11-27)
 
 ### Features
