@@ -60,6 +60,7 @@ SETTINGS = Path(os.environ.get("PRESENT_SETTINGS") or DATA / "settings.json")
 PLUGIN_HOOKS = HOME.parent.parent / "hooks" / "hooks.json"
 TEMPLATE = HOME / "template.html"
 PAGE_JS = HOME / "page.js"
+CARDS_JS = HOME / "cards.js"
 VENDOR_MARKED = HOME / "vendor" / "marked.umd.js"
 CONFIG_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 PROJECTS = CONFIG_DIR / "projects"
@@ -304,7 +305,7 @@ def sync_assets():
     """Keep a copy of the renderer and marked beside the pages."""
     folder = OUT / ASSETS
     folder.mkdir(parents=True, exist_ok=True)
-    for src in (PAGE_JS, VENDOR_MARKED):
+    for src in (PAGE_JS, CARDS_JS, VENDOR_MARKED):
         dst = folder / src.name
         if not dst.exists() or dst.read_bytes() != src.read_bytes():
             shutil.copyfile(src, dst)
@@ -313,7 +314,7 @@ def sync_assets():
 def build_id():
     """Changes whenever the template or renderer does; an open page reloads itself on a new one."""
     digest = hashlib.sha1()
-    for part in (TEMPLATE, PAGE_JS):
+    for part in (TEMPLATE, PAGE_JS, CARDS_JS):
         digest.update(part.read_bytes())
     return digest.hexdigest()[:10]
 
@@ -411,6 +412,7 @@ def render(session_id, cwd, kind, markdown, options=None, board=None):
                  .replace("{{TITLE}}", html.escape(f"{LABELS.get(kind, kind)} - {project}"))
                  .replace("{{CSP}}", html.escape(CSP))
                  .replace("{{MARKED_SRC}}", f"{ASSETS}/{VENDOR_MARKED.name}?v={build}")
+                 .replace("{{CARDS_SRC}}", f"{ASSETS}/{CARDS_JS.name}?v={build}")
                  .replace("{{PAGE_SRC}}", f"{ASSETS}/{PAGE_JS.name}?v={build}")
                  .replace("{{BUILD}}", build)
                  .replace("{{FEED}}", feed_path(key).name))

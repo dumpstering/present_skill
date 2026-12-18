@@ -9,6 +9,7 @@ Every request needs the token and a Host of 127.0.0.1:<port>. It exits after an 
 (PRESENT_DASHBOARD_IDLE seconds) while no refresh is running. Standard library only.
 """
 import hmac
+import html
 import json
 import os
 import secrets
@@ -28,8 +29,7 @@ import threads  # noqa: E402
 PREFIX = "/present-dashboard"
 IDLE_SECONDS = int(os.environ.get("PRESENT_DASHBOARD_IDLE") or 3600)
 GIT_TTL = 300  # gh lookups are slow; open PRs are re-read at most every 5 minutes per folder
-ASSETS = {"cards.js": HOME / "cards.js", "dashboard.js": HOME / "dashboard.js",
-          "marked.umd.js": HOME / "vendor" / "marked.umd.js"}
+ASSETS = {"cards.js": HOME / "cards.js", "dashboard.js": HOME / "dashboard.js"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; "
        "img-src data:; base-uri 'none'; form-action 'none'")
 
@@ -182,13 +182,23 @@ def make_handler(helper):
                 self.send(200, json.dumps(helper.refresh(w, auto)).encode())
 
         def send_page(self, query):
-            page = HOME / "dashboard.html"
-            if not page.exists():
-                self.send(404)
-                return
-            self.send(200, page.read_bytes(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP})
+            self.send(200, render_page(helper.token).encode(), "text/html; charset=utf-8", {"Content-Security-Policy": CSP})
 
     return Handler
+
+
+def render_page(token):
+    """dashboard.html with the reply pages' stylesheet (themes, board cards), the chosen style and the token."""
+    template = (HOME / "template.html").read_text(encoding="utf-8")
+    style = template[template.index("<style>"):template.index("</style>") + len("</style>")]
+    try:
+        theme = json.loads((dd.DATA / "settings.json").read_text(encoding="utf-8")).get("theme") or "classic"
+    except (OSError, ValueError):
+        theme = "classic"
+    page = (HOME / "dashboard.html").read_text(encoding="utf-8")
+    return (page.replace("{{STYLE}}", style)
+                .replace("{{THEME}}", html.escape(theme, quote=True))
+                .replace("{{TOKEN}}", token))
 
 
 def write_info(path, info):

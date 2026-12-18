@@ -13,3 +13,4 @@ Auto-maintained by the doc-guard hook. Each commit appends an entry.
 - `3f78dd3` feat(dashboard): session cache, staleness and batching (skills/present/dashboard_data.py,tests/test_dashboard_data.py) — 2026-12-18
 - `c45c3e0` feat(dashboard): incremental summaries and threads via headless claude (skills/present/dashboard_data.py,tests/fake_summarizer.py,tests/test_dashboard_data.py) — 2026-12-18
 - `6a27989` feat(dashboard): local helper with token-guarded state and refresh (skills/present/dashboard.py,tests/test_dashboard_helper.py) — 2026-12-18
+- `1031784` feat(dashboard): dashboard page with timeframe dropdown and live fill-in (skills/present/cards.js,skills/present/dashboard.html,skills/present/dashboard.js,skills/present/dashboard.py,skills/present/page.js) — 2026-12-18
