@@ -119,6 +119,35 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("running now", later)
         self.assertIn("- status: ended", later)
 
+    def test_collect_returns_session_dicts(self):
+        sessions = threads.collect(threads.window_seconds("1d"))
+        self.assertEqual({s["id"] for s in sessions}, {"aaaa1111", "bbbb2222", "cdx-1", "pi-main"})
+        ends = [s["ended"] for s in sessions]
+        self.assertEqual(ends, sorted(ends, reverse=True))
+
+    def test_session_block_matches_digest(self):
+        now = time.time()
+        for s in threads.collect(threads.window_seconds("1d"), now=now):
+            self.assertIn(threads.session_block(s, now), self.text)
+
+    def test_collect_memo_rereads_only_changed_files(self):
+        reads = []
+        real = threads.read_claude
+        threads.read_claude = lambda path: reads.append(path.stem) or real(path)
+        try:
+            threads._READ_CACHE.clear()
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            first = len(reads)
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            self.assertEqual(len(reads), first)
+            path = next(Path(self.tmp.name).glob("claude/projects/*/aaaa1111.jsonl"))
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("\n")
+            threads.collect(threads.window_seconds("1d"), memo=True)
+            self.assertEqual(reads[first:], ["aaaa1111"])
+        finally:
+            threads.read_claude = real
+
     def test_window_parsing(self):
         self.assertEqual(threads.window_seconds("4h"), 4 * 3600)
         self.assertEqual(threads.window_seconds("1m"), 30 * 86400)
@@ -175,6 +204,17 @@ class RecapTest(unittest.TestCase):
             else:
                 os.environ[k] = v
         self.tmp.cleanup()
+
+    def test_collect_skips_summarizer_runs(self):
+        ts = "2026-11-26T20:00:00Z"
+        write_jsonl(Path(self.tmp.name) / "claude" / "projects" / "-tmp-proj" / "summ0001.jsonl", [
+            {"type": "user", "cwd": "/tmp/proj", "timestamp": ts,
+             "message": {"content": threads.SUMMARIZER_MARKER + "\nSummarize these sessions."}},
+            {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "{}"}]}},
+        ])
+        ids = {s["id"] for s in threads.collect(threads.window_seconds("1d"))}
+        self.assertNotIn("summ0001", ids)
+        self.assertIn("main0001", ids)
 
     def test_codex_worker_threads_are_never_listed(self):
         self.assertNotIn("spawned worker task", self.full)

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-theme="{{THEME}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sessions</title>
+{{STYLE}}
+<style>
+  header.dash { gap: 12px; flex-wrap: wrap; }
+  header.dash select, header.dash button { font: 500 13px var(--ui-font); padding: 5px 10px; color: var(--ink);
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); cursor: pointer; }
+  header.dash button:hover { border-color: var(--accent); color: var(--accent); }
+  #status { font: 500 13px var(--ui-font); color: var(--muted); }
+  #status.bad { color: #d93f3f; }
+  #status .copy { margin-left: 8px; }
+  #board { width: min(960px, calc(100% - 48px)); margin: 24px auto 64px; }
+  .tag.pending { background: color-mix(in srgb, #c27c00 16%, transparent); color: #c27c00; }
+</style>
+</head>
+<body>
+<header class="top dash">
+  <span class="pill" id="pill">Sessions</span>
+  <select id="window" aria-label="Timeframe">
+    <option value="1h">Last hour</option>
+    <option value="4h">Last 4 hours</option>
+    <option value="1d">Last day</option>
+    <option value="1w">Last week</option>
+    <option value="1m">Last month</option>
+  </select>
+  <button id="refresh" type="button">Refresh</button>
+  <span id="status" role="status">Loading</span>
+</header>
+<main id="board"></main>
+<div class="toast" id="toast" role="status"></div>
+<script src="/present-dashboard/assets/cards.js?t={{TOKEN}}"></script>
+<script src="/present-dashboard/assets/dashboard.js?t={{TOKEN}}" data-token="{{TOKEN}}"></script>
+</body>
+</html>

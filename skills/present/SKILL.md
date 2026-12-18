@@ -1,7 +1,7 @@
 ---
 name: present
-description: Open a long reply, plan or question as a formatted page in the user's browser (one tab per chat, updated in place, local files only), a board of loose threads left open across recent Claude Code, Codex and Pi sessions, or a recap of what those sessions did. Optional. Use for "/present:present", "/present:present threads", "/present:present recap", "what did I leave open", "loose threads", "recap my sessions", "what have I been working on", "open that in the browser", "show me that as a page", or on your own when a read-only reply would run long - past about 400 words, a wide table, or several sections - and the user has not said to keep it in chat.
-argument-hint: "optional: last (default: previous reply) | back N | threads [1h|4h|1d|1w|1m] | recap [1h|4h|1d|1w|1m] | open | theme [name] | on | off | status | prune"
+description: Open a long reply, plan or question as a formatted page in the user's browser (one tab per chat, updated in place, local files only), a board of loose threads left open across recent Claude Code, Codex and Pi sessions, a recap of what those sessions did, or a persistent session dashboard with a timeframe dropdown. Optional. Use for "/present:present", "/present:present threads", "/present:present recap", "/present:present dashboard", "open my session dashboard", "what did I leave open", "loose threads", "recap my sessions", "what have I been working on", "open that in the browser", "show me that as a page", or on your own when a read-only reply would run long - past about 400 words, a wide table, or several sections - and the user has not said to keep it in chat.
+argument-hint: "optional: last (default: previous reply) | back N | threads [1h|4h|1d|1w|1m] | recap [1h|4h|1d|1w|1m] | dashboard [1h|4h|1d|1w|1m] | open | theme [name] | on | off | status | prune"
 ---
 
 # Present
@@ -35,6 +35,7 @@ the reply in chat.
 | `back N` | `present.py turn --back N --session=<id>` - N replies back |
 | `threads [window]` | see "Loose threads" below; window defaults to `1d` |
 | `recap [window]` | see "Session recap" below; window defaults to `1d` |
+| `dashboard [window]` | `present.py dashboard <window>` (default `1d`); see "Session dashboard" below |
 | `open` | `present.py last` - reopen the newest page |
 | `theme` | `present.py theme` - list the page styles |
 | `theme <name>` | `present.py theme <name>` - switch every open page to that style |
@@ -148,3 +149,14 @@ What every session that mattered did, without the loose-threads ranking.
 
 In chat, give the session count, the two or three biggest pieces of work, how many
 sessions were left out, and the page path.
+
+## Session dashboard (`/present:present dashboard [1h|4h|1d|1w|1m]`)
+
+One persistent page for session recaps and loose threads, with a timeframe dropdown. Run
+`present.py dashboard <window>`: it starts the local helper if needed (127.0.0.1 only, token in the URL,
+stops after an idle hour) and opens or brings forward the dashboard tab. Reply with the one line it prints.
+
+Do not summarize anything in the chat for this command. The page asks the helper, and the helper runs
+headless `claude -p` (Sonnet) over only the sessions that changed. It refreshes on its own when 20 or
+fewer sessions are stale; above that the page waits for its Refresh button. If the command says the
+helper did not start, give the `helper.log` path it printed.

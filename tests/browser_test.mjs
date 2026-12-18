@@ -6,8 +6,8 @@
 // Each engine opens a real file:// page and must: render the markdown, keep hostile HTML inert,
 // pick up a new entry without a reload, switch style from the dropdown and from "present.py theme",
 // and reload itself when the build id changes. Exit code 1 on any failure.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -110,6 +110,35 @@ function present(out, settings, args, input) {
     input, encoding: "utf-8",
     env: { ...process.env, PRESENT_OUT: out, PRESENT_SETTINGS: settings, PRESENT_LOG: join(out, "test.log") },
   });
+}
+
+// Session dashboard: fixture transcripts, the fake summarizer and a real helper on 127.0.0.1.
+const FAKE = resolve(dirname(fileURLToPath(import.meta.url)), "fake_summarizer.py");
+function dashFixture(dir) {
+  const write = (path, ago, records) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const t = Date.now() / 1000 - ago;
+    utimesSync(path, t, t);
+  };
+  const iso = (ago) => new Date(Date.now() - ago * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  [["dash0001", 3600], ["dash0002", 4000], ["dash0003", 2 * 86400]].forEach(([id, ago]) => {
+    const ts = iso(ago);
+    write(join(dir, "claude", "projects", "-tmp-proj", id + ".jsonl"), ago, [
+      { type: "user", cwd: "/tmp/proj", timestamp: ts, message: { content: "build part " + id } },
+      { type: "assistant", timestamp: ts, message: { content: [{ type: "text", text: "Built it." }] } },
+    ]);
+  });
+}
+async function startHelper(dir) {
+  const data = join(dir, "data");
+  const env = { ...process.env, PRESENT_DATA: data, CLAUDE_CONFIG_DIR: join(dir, "claude"), CODEX_HOME: join(dir, "codex"),
+    PI_SESSIONS: join(dir, "pi"), PRESENT_SUMMARIZER: FAKE, FAKE_SUMMARIZER_DELAY: "1" };
+  const proc = spawn(PY, ["-I", join(ROOT, "dashboard.py"), "serve"], { env, stdio: "ignore" });
+  const info = join(data, "dashboard", "helper.json");
+  for (let i = 0; i < 100 && !existsSync(info); i++) await new Promise((r) => setTimeout(r, 50));
+  const { port, token } = JSON.parse(readFileSync(info, "utf8"));
+  return { proc, url: `http://127.0.0.1:${port}/present-dashboard?t=${token}&w=1d` };
 }
 
 let failed = 0;
@@ -415,6 +444,40 @@ for (const [name, engine] of Object.entries(engines)) {
     await mousePage.evaluate(() => document.getElementById("article").dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true })));
     nav.push(await at());
     check("mouse: wheel steps once per gesture, click right/left, side buttons", nav.join(",") === "2,1,2,1,2,1", JSON.stringify(nav));
+
+    // Session dashboard: pending cards fill in, the dropdown filters by window and is remembered, a dead helper is reported.
+    const dashDir = mkdtempSync(join(tmpdir(), `present-dash-${name}-`));
+    dashFixture(dashDir);
+    const helper = await startHelper(dashDir);
+    try {
+      const dash = await browser.newPage();
+      dash.on("pageerror", (e) => problems.push(String(e)));
+      await dash.goto(helper.url);
+      await dash.waitForFunction(() => document.querySelectorAll("#board .session").length === 2, null, { timeout: 8000 }).catch(() => {});
+      const pendingAtStart = await dash.locator("#board .session .tag.pending").count();
+      const filled = await dash.waitForFunction(() => {
+        const cards = [...document.querySelectorAll("#board .session")];
+        return cards.length === 2 && cards.every((c) => /Summary of/.test(c.textContent))
+          && /up to date/.test(document.getElementById("status").textContent);
+      }, null, { timeout: 15000 }).then(() => true, () => false);
+      check("dashboard: pending cards fill in after refresh", pendingAtStart === 2 && filled,
+        JSON.stringify({ pendingAtStart, status: await dash.locator("#status").innerText() }));
+
+      await dash.selectOption("#window", "1w");
+      const week = await dash.waitForFunction(() => document.querySelectorAll("#board .session").length === 3, null, { timeout: 8000 }).then(() => true, () => false);
+      await dash.reload();
+      await dash.waitForFunction(() => document.querySelectorAll("#board .session").length >= 2, null, { timeout: 8000 }).catch(() => {});
+      const kept = await dash.locator("#window").inputValue();
+      check("dashboard: dropdown filters by window", week && kept === "1w", JSON.stringify({ week, kept }));
+
+      helper.proc.kill();
+      await new Promise((r) => setTimeout(r, 500));
+      await dash.selectOption("#window", "1d");
+      const stopped = await dash.waitForFunction(() => /Helper stopped/.test(document.getElementById("status").textContent), null, { timeout: 8000 }).then(() => true, () => false);
+      check("dashboard: helper stopped message", stopped, await dash.locator("#status").innerText());
+    } finally {
+      helper.proc.kill();
+    }
 
     check("no page errors", problems.length === 0, problems.slice(0, 3).join(" | "));
   } catch (e) {

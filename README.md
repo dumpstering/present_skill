@@ -105,6 +105,7 @@ In a chat:
 | `/present:present status` | Shows the current state |
 | `/present:present threads` | Loose threads from the last day (`4h`, `1w`, `1m` and so on for other windows) |
 | `/present:present recap 1w` | What every real session did, skipping agent-launched runs, empty sessions and copies |
+| `/present:present dashboard` | A persistent dashboard of sessions and loose threads with a timeframe dropdown |
 
 From a shell (`python` on Windows, `python3` elsewhere):
 
@@ -119,6 +120,18 @@ python3 present.py on | off | status | last | prune
 reply from the transcript, including text written before tool calls, not only
 the last message. Without `--session`, `turn` uses the most recently written
 transcript, which can be another chat when several are open.
+
+### Session dashboard
+
+`/present:present dashboard [1h|4h|1d|1w|1m]` opens one page you can keep
+open: session recaps and loose threads, with a dropdown for the last hour,
+4 hours, day, week or month. A small helper serves it from `127.0.0.1` with a
+random token in the URL, and stops after an hour with no requests. Summaries
+come from headless `claude -p` (Sonnet) and count against your own Claude
+usage. Only sessions with new activity are summarized again, and the page
+refreshes on its own only when 20 or fewer sessions are stale; above that it
+waits for you to press Refresh. Cached summaries live in `dashboard/` in the
+plugin's data folder. See ADR-004.
 
 ## Styles
 
@@ -213,6 +226,10 @@ To add a style, add a `:root[data-theme="<id>"]` token block in
   `http(s)`, `mailto` or an in-page anchor. Images are replaced by a text
   reference. Replies often quote web pages, mail or tickets, so the page
   treats its own content as untrusted.
+- The session dashboard's helper listens on `127.0.0.1` only. Every request
+  must carry the random token from `helper.json` (mode 600) and a matching
+  `Host` header, which blocks other sites and DNS rebinding. It sends no CORS
+  headers and exits after an idle hour.
 - Pages hold the text of your replies. They live in `out/` in the plugin's data folder and
   are deleted after 14 days by `present.py prune` (hook mode prunes on its
   own). Run outside the plugin, `present.py` keeps them next to itself;
