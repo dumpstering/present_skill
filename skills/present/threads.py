@@ -39,6 +39,8 @@ NOT_TYPED_RE = re.compile(r"^\s*(<(?!pasted_content)|This session is being conti
 INTERRUPTED = "[Request interrupted by user"
 # A one-turn session whose only ask is a role prompt was launched by another agent (a reviewer, a worker).
 AGENT_PROMPT_RE = re.compile(r"^\s*(You are (an?|the) |Act as )", re.I)
+# First line of every prompt the session dashboard's summarizer sends, so its runs are never listed.
+SUMMARIZER_MARKER = "[present-dashboard-summarizer]"
 QUESTION_END_RE = re.compile(r"\?[\s*_`)\]]*$")
 
 
@@ -239,17 +241,50 @@ def minor_reasons(sessions):
     return reasons
 
 
-def digest(since_seconds, exclude="", use_gh=True, now=None, recap=False):
+def collect(since_seconds, exclude="", now=None):
+    """Every main session active in the window, newest first, as dicts (see session())."""
     now = now or time.time()
     readers = {"claude": read_claude, "codex": read_codex, "pi": read_pi}
     sessions = []
     for source, path in recent_files(now - since_seconds):
         s = readers[source](path)
-        if s and s["id"] != exclude and not (exclude and path.stem == exclude):
-            sessions.append(s)
+        if not s or s["id"] == exclude or (exclude and path.stem == exclude):
+            continue
+        if SUMMARIZER_MARKER in s["turns"][0][0]:
+            continue  # the dashboard's own summarizer, should a run ever be saved
+        sessions.append(s)
+    sessions.sort(key=lambda s: s["ended"], reverse=True)
+    return sessions
+
+
+def session_block(s, now):
+    """One session's `## ...` block of the digest."""
+    flags = [f for f, on in (("interrupted", s["interrupted"]), ("ends with a question", s["ends_with_question"])) if on]
+    running = now - s["ended"] < RUNNING_SECONDS
+    out = [f"## {s['source']} {s['id']}: {clip(s['title'], 90)}",
+           f"- folder: {s['cwd'] or 'unknown'}",
+           f"- status: {'running now' if running else 'ended'}",
+           f"- active: {stamp(s['started'])} to {stamp(s['ended'])} (started_epoch={s['started']}, ended_epoch={s['ended']})",
+           f"- resume: `{s['resume']}`",
+           f"- turns: {len(s['turns'])}"]
+    if flags:
+        out.append("- flags: " + ", ".join(flags))
+    shown = list(enumerate(s["turns"], 1))
+    if len(shown) > TURNS_SHOWN:
+        shown = shown[:1] + shown[-(TURNS_SHOWN - 1):]
+        out.append(f"- ({len(s['turns']) - TURNS_SHOWN} turns in the middle not shown)")
+    for n, (ask, outcome) in shown:
+        out += [f"- turn {n} ask: {clip(ask, ASK_TEXT_CHARS)}",
+                f"  outcome: {clip(outcome, OUTCOME_TEXT_CHARS) or '(no reply text)'}"]
+    out.append("")
+    return "\n".join(out)
+
+
+def digest(since_seconds, exclude="", use_gh=True, now=None, recap=False):
+    now = now or time.time()
+    sessions = collect(since_seconds, exclude, now)
     left_out = minor_reasons(sessions) if recap else {}
     sessions = [s for s in sessions if s["id"] not in left_out]
-    sessions.sort(key=lambda s: s["ended"], reverse=True)
     repos = {}
     for s in sessions:
         if s["cwd"] not in repos:
@@ -259,25 +294,7 @@ def digest(since_seconds, exclude="", use_gh=True, now=None, recap=False):
     if left_out:
         out += [f"Left out as minor: {len(left_out)} ("
                 + ", ".join(f"{sid} {why}" for sid, why in sorted(left_out.items(), key=lambda kv: kv[1])) + ")", ""]
-    for s in sessions:
-        flags = [f for f, on in (("interrupted", s["interrupted"]), ("ends with a question", s["ends_with_question"])) if on]
-        running = now - s["ended"] < RUNNING_SECONDS
-        out += [f"## {s['source']} {s['id']}: {clip(s['title'], 90)}",
-                f"- folder: {s['cwd'] or 'unknown'}",
-                f"- status: {'running now' if running else 'ended'}",
-                f"- active: {stamp(s['started'])} to {stamp(s['ended'])} (started_epoch={s['started']}, ended_epoch={s['ended']})",
-                f"- resume: `{s['resume']}`",
-                f"- turns: {len(s['turns'])}"]
-        if flags:
-            out.append("- flags: " + ", ".join(flags))
-        shown = list(enumerate(s["turns"], 1))
-        if len(shown) > TURNS_SHOWN:
-            shown = shown[:1] + shown[-(TURNS_SHOWN - 1):]
-            out.append(f"- ({len(s['turns']) - TURNS_SHOWN} turns in the middle not shown)")
-        for n, (ask, outcome) in shown:
-            out += [f"- turn {n} ask: {clip(ask, ASK_TEXT_CHARS)}",
-                    f"  outcome: {clip(outcome, OUTCOME_TEXT_CHARS) or '(no reply text)'}"]
-        out.append("")
+    out += [session_block(s, now) for s in sessions]
 
     out += ["# Git state per folder", ""]
     for cwd, g in repos.items():

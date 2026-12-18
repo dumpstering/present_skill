@@ -119,6 +119,17 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("running now", later)
         self.assertIn("- status: ended", later)
 
+    def test_collect_returns_session_dicts(self):
+        sessions = threads.collect(threads.window_seconds("1d"))
+        self.assertEqual({s["id"] for s in sessions}, {"aaaa1111", "bbbb2222", "cdx-1", "pi-main"})
+        ends = [s["ended"] for s in sessions]
+        self.assertEqual(ends, sorted(ends, reverse=True))
+
+    def test_session_block_matches_digest(self):
+        now = time.time()
+        for s in threads.collect(threads.window_seconds("1d"), now=now):
+            self.assertIn(threads.session_block(s, now), self.text)
+
     def test_window_parsing(self):
         self.assertEqual(threads.window_seconds("4h"), 4 * 3600)
         self.assertEqual(threads.window_seconds("1m"), 30 * 86400)
@@ -175,6 +186,17 @@ class RecapTest(unittest.TestCase):
             else:
                 os.environ[k] = v
         self.tmp.cleanup()
+
+    def test_collect_skips_summarizer_runs(self):
+        ts = "2026-11-26T20:00:00Z"
+        write_jsonl(Path(self.tmp.name) / "claude" / "projects" / "-tmp-proj" / "summ0001.jsonl", [
+            {"type": "user", "cwd": "/tmp/proj", "timestamp": ts,
+             "message": {"content": threads.SUMMARIZER_MARKER + "\nSummarize these sessions."}},
+            {"type": "assistant", "timestamp": ts, "message": {"content": [{"type": "text", "text": "{}"}]}},
+        ])
+        ids = {s["id"] for s in threads.collect(threads.window_seconds("1d"))}
+        self.assertNotIn("summ0001", ids)
+        self.assertIn("main0001", ids)
 
     def test_codex_worker_threads_are_never_listed(self):
         self.assertNotIn("spawned worker task", self.full)
