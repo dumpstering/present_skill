@@ -146,6 +146,23 @@ class HelperTest(HelperCase):
         self.assertEqual(self.call("/refresh?w=1d&auto=1", method="POST")[1]["reason"], "up_to_date")
 
 
+class StateOrderTest(unittest.TestCase):
+    def test_state_reads_the_job_before_the_snapshot(self):
+        """A job that ends while state is reading must not be reported as ended with pre-job data."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        import dashboard
+        helper = dashboard.Helper(0, "t")
+        helper.job["running"] = True
+
+        def snapshot(window):
+            helper.job["running"] = False  # the job finishes mid-read
+            return {"now": 0, "sessions": [], "board": {"sessions": [], "hidden_minor": 0, "stale": []},
+                    "records": [], "git": {}, "cwds": [], "threads": [], "threads_stale": True}
+
+        helper.snapshot = snapshot
+        self.assertTrue(helper.state("1d")["job"]["running"])
+
+
 class GitRepoHelperTest(HelperCase):
     """Sessions in a real git repo: the threads fingerprint must match between state and refresh."""
     def setUp(self):

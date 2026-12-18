@@ -71,10 +71,10 @@ class Helper:
                 "threads": (built or {}).get("threads") or [], "threads_stale": threads_stale}
 
     def state(self, window):
+        with self.lock:
+            job = dict(self.job)  # read first: "not running" then guarantees the snapshot is post-job
         snap = self.snapshot(window)
         stamps = [r.get("summarized_at") for r in snap["records"] if r.get("summarized_at")]
-        with self.lock:
-            job = dict(self.job)
         return {"window": window, "now": int(snap["now"]), "sessions": snap["board"]["sessions"],
                 "threads": snap["threads"], "hidden_minor": snap["board"]["hidden_minor"],
                 "stale_sessions": len(snap["board"]["stale"]), "threads_stale": snap["threads_stale"],
